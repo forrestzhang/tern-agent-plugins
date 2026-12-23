@@ -15472,7 +15472,7 @@ import { existsSync as existsSync2, readFileSync, realpathSync as realpathSync2 
 import { dirname as dirname2, resolve as resolve2 } from "node:path";
 
 // package.json
-var version2 = "0.1.5";
+var version2 = "0.1.6";
 
 // src/version.ts
 function deriveCodebuddyVersion(rawVersion) {
@@ -16051,8 +16051,7 @@ function acpMcpServersToCodebuddy(servers) {
   }
   return out;
 }
-function parseModels(initResp, fallbackId, rawModels) {
-  const list = isRecord2(initResp.models) && Array.isArray(initResp.models.availableModels) ? initResp.models.availableModels : Array.isArray(initResp.models) ? initResp.models : [];
+function parseModelList(list, fallbackId, rawModels) {
   const metaById = /* @__PURE__ */ new Map();
   for (const m of rawModels ?? []) {
     const id = asString(m.id);
@@ -16109,6 +16108,15 @@ function parseModels(initResp, fallbackId, rawModels) {
   }
   if (!out.length && fallbackId) out.push({ id: fallbackId, name: fallbackId });
   return out;
+}
+function parseModels(initResp, fallbackId, rawModels) {
+  const list = isRecord2(initResp.models) && Array.isArray(initResp.models.availableModels) ? initResp.models.availableModels : Array.isArray(initResp.models) ? initResp.models : [];
+  return parseModelList(list, fallbackId, rawModels);
+}
+function parseModelCatalog(gm, fallbackId) {
+  const rawModels = Array.isArray(gm.rawModels) ? gm.rawModels.filter(isRecord2) : [];
+  const list = Array.isArray(gm.availableModels) && gm.availableModels.length ? gm.availableModels : rawModels;
+  return parseModelList(list, fallbackId, rawModels);
 }
 function parseCommands(initResp, slashCommands = []) {
   const out = /* @__PURE__ */ new Map();
@@ -16437,15 +16445,38 @@ var CodebuddyAcpAgent = class {
     const curModel = asString(initResp.currentModelId);
     state.currentModelId = opts.initialModel ?? curModel;
     let rawModels;
+    let catalogModels = [];
     try {
       const gm = await client.getAvailableModels();
       if (Array.isArray(gm.rawModels)) rawModels = gm.rawModels.filter(isRecord2);
+      catalogModels = parseModelCatalog(gm, state.currentModelId);
     } catch {
     }
-    state.models = parseModels(initResp, state.currentModelId, rawModels);
+    state.models = catalogModels.length ? catalogModels : parseModels(initResp, state.currentModelId, rawModels);
     state.commands = parseCommands(initResp);
     this.sessions.set(state.acpSessionId, state);
+    this.scheduleModelCatalogRefresh(state);
     return state;
+  }
+  scheduleModelCatalogRefresh(s) {
+    for (const delay of [600, 2e3, 5e3]) {
+      const t = setTimeout(() => {
+        void this.refreshModelCatalog(s);
+      }, delay);
+      t.unref?.();
+    }
+  }
+  async refreshModelCatalog(s) {
+    if (s.disposed || this.disposed) return;
+    try {
+      const gm = await s.client.getAvailableModels();
+      if (s.disposed || this.disposed) return;
+      const next = parseModelCatalog(gm, s.currentModelId);
+      if (!next.length || JSON.stringify(next) === JSON.stringify(s.models)) return;
+      s.models = next;
+      await this.notify(s.acpSessionId, { sessionUpdate: "config_option_update", configOptions: this.buildConfigOptions(s) });
+    } catch {
+    }
   }
   buildModes(s) {
     return {

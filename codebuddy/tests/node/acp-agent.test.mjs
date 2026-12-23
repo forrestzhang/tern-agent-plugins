@@ -42,7 +42,7 @@ function installStubs(t, behavior = {}) {
       commands: [],
     };
   };
-  proto.getAvailableModels = async function () { return { rawModels: RAW_MODELS }; };
+  proto.getAvailableModels = behavior.getAvailableModels ?? (async function () { return { rawModels: RAW_MODELS }; });
   proto.setConfig = async function (config) {
     calls.setConfig.push(config);
     if (behavior.failThoughtLevel && config.thoughtLevel === 'disabled') {
@@ -85,6 +85,25 @@ test('newSession exposes model-specific thought_level options and model _meta.ef
   const km = resp.models.availableModels.find((m) => m.modelId === 'kimi-test');
   assert.equal(km._meta.maxInputTokens, 256000);
   assert.deepEqual(km._meta.effortOptions, [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }, { value: 'max', name: 'Max' }]);
+});
+
+test('newSession refreshes model catalog when CodeBuddy cloud config arrives after initialize', async (t) => {
+  const lateModels = [...RAW_MODELS, { id: 'late-model', name: 'Late Model', maxInputTokens: 100000 }];
+  let calls = 0;
+  installStubs(t, {
+    getAvailableModels: async () => {
+      calls += 1;
+      return calls === 1 ? { availableModels: [], rawModels: RAW_MODELS } : { rawModels: lateModels };
+    },
+  });
+  const { agent, updates } = makeAgent();
+  const session = await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+  assert.deepEqual(session.configOptions.find((o) => o.id === 'model').options.map((o) => o.value), ['kimi-test', 'wide-efforts', 'no-think']);
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  agent.dispose();
+
+  const update = updates.find((u) => u.update.sessionUpdate === 'config_option_update' && u.update.configOptions.find((o) => o.id === 'model')?.options.some((o) => o.value === 'late-model'));
+  assert.ok(update, 'late model catalog is pushed via config_option_update');
 });
 
 test('setSessionConfigOption thought_level forwards set_config thoughtLevel and updates currentValue', async (t) => {

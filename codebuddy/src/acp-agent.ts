@@ -176,10 +176,7 @@ function acpMcpServersToCodebuddy(servers: readonly McpServer[] | undefined): Re
   return out;
 }
 
-function parseModels(initResp: Record<string, unknown>, fallbackId?: string, rawModels?: Record<string, unknown>[]): ModelOption[] {
-  const list = isRecord(initResp.models) && Array.isArray(initResp.models.availableModels)
-    ? initResp.models.availableModels
-    : Array.isArray(initResp.models) ? initResp.models : [];
+function parseModelList(list: unknown[], fallbackId?: string, rawModels?: Record<string, unknown>[]): ModelOption[] {
   const metaById = new Map<string, Record<string, unknown>>();
   for (const m of rawModels ?? []) {
     const id = asString(m.id);
@@ -237,6 +234,19 @@ function parseModels(initResp: Record<string, unknown>, fallbackId?: string, raw
   }
   if (!out.length && fallbackId) out.push({ id: fallbackId, name: fallbackId });
   return out;
+}
+
+function parseModels(initResp: Record<string, unknown>, fallbackId?: string, rawModels?: Record<string, unknown>[]): ModelOption[] {
+  const list = isRecord(initResp.models) && Array.isArray(initResp.models.availableModels)
+    ? initResp.models.availableModels
+    : Array.isArray(initResp.models) ? initResp.models : [];
+  return parseModelList(list, fallbackId, rawModels);
+}
+
+function parseModelCatalog(gm: Record<string, unknown>, fallbackId?: string): ModelOption[] {
+  const rawModels = Array.isArray(gm.rawModels) ? gm.rawModels.filter(isRecord) : [];
+  const list = Array.isArray(gm.availableModels) && gm.availableModels.length ? gm.availableModels : rawModels;
+  return parseModelList(list, fallbackId, rawModels);
 }
 
 function parseCommands(initResp: Record<string, unknown>, slashCommands: string[] = []): AvailableCommandInfo[] {
@@ -603,15 +613,39 @@ export class CodebuddyAcpAgent implements Agent {
     const curModel = asString(initResp.currentModelId);
     state.currentModelId = opts.initialModel ?? curModel;
     let rawModels: Record<string, unknown>[] | undefined;
+    let catalogModels: ModelOption[] = [];
     try {
       const gm = await client.getAvailableModels();
       if (Array.isArray(gm.rawModels)) rawModels = gm.rawModels.filter(isRecord);
+      catalogModels = parseModelCatalog(gm, state.currentModelId);
     } catch { /* model metadata enrichment is optional */ }
-    state.models = parseModels(initResp, state.currentModelId, rawModels);
+    state.models = catalogModels.length ? catalogModels : parseModels(initResp, state.currentModelId, rawModels);
     state.commands = parseCommands(initResp);
 
     this.sessions.set(state.acpSessionId, state);
+    this.scheduleModelCatalogRefresh(state);
     return state;
+  }
+
+  private scheduleModelCatalogRefresh(s: SessionState): void {
+    // CodeBuddy CLI may answer initialize from its bundled product snapshot before the
+    // remote model catalog finishes syncing; re-query shortly after and push updates.
+    for (const delay of [600, 2000, 5000]) {
+      const t = setTimeout(() => { void this.refreshModelCatalog(s); }, delay);
+      t.unref?.();
+    }
+  }
+
+  private async refreshModelCatalog(s: SessionState): Promise<void> {
+    if (s.disposed || this.disposed) return;
+    try {
+      const gm = await s.client.getAvailableModels();
+      if (s.disposed || this.disposed) return;
+      const next = parseModelCatalog(gm, s.currentModelId);
+      if (!next.length || JSON.stringify(next) === JSON.stringify(s.models)) return;
+      s.models = next;
+      await this.notify(s.acpSessionId, { sessionUpdate: 'config_option_update', configOptions: this.buildConfigOptions(s) });
+    } catch { /* best-effort catalog refresh */ }
   }
 
   private buildModes(s: SessionState): SessionModeState {
