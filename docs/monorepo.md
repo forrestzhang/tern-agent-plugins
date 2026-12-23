@@ -121,7 +121,8 @@ git add codebuddy/dist
 - **Git Tag 用子包前缀**：`codebuddy-v0.2.0`、`hermes-v0.2.0`。这样 GitHub Releases 页面能清楚区分某次 release 属于哪个 Agent，互不挤占语义化版本线。
 - 每次发版流程：
   1. 更新对应子目录的版本号和 CHANGELOG（如有）。
-  2. 若是 CodeBuddy，同步更新 `codebuddy/.codebuddy-plugin/marketplace.json`、根 `.codebuddy-plugin/marketplace.json` 里的 `version` 字段，并重新 `npm run build` 提交 `dist/`。
+  2. 若是 CodeBuddy，同步更新以下所有 `version` 字段（`node scripts/check.mjs` 会校验一致性），并重新 `npm run build` 提交 `dist/`：`codebuddy/.codebuddy-plugin/plugin.json`、`codebuddy/package.json` 与 `package-lock.json`、`codebuddy/tern-plugin/plugin.toml`、`codebuddy/.codebuddy-plugin/marketplace.json`、根 `.codebuddy-plugin/marketplace.json`（含条目 `version`）。
+     > 为什么必须升 `version`：CodeBuddy 插件缓存目录按版本号不可变保存。`--from-github` 重跑对 Tern 侧是 `--force` 替换，但 CodeBuddy 侧的 `dist/codebuddy-acp.mjs` / `mcp-server.mjs` / Mod hooks 只有在 `version` 变化时才生成新缓存目录并被安装器切换过去；不升版本号会导致远程用户只更新 `window.luau` 而继续运行旧适配器。
   3. 跑 `node scripts/check.mjs` 和对应子包的 `npm test`。
   4. 打 Tag `git tag codebuddy-vX.Y.Z` 推送；可选在 GitHub 建 Release 说明变更。
   5. 提醒用户升级命令（`codebuddy plugin marketplace update` + `codebuddy plugin update`，Tern 用 `tern plugin install ... --force` 或重跑 `install.mjs`）。

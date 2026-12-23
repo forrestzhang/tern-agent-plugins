@@ -15934,7 +15934,7 @@ var CodebuddyAcpAgent = class {
     this.clientTerminalOutput = meta.terminal_output === true || meta.terminal_output_delta === true;
     return {
       protocolVersion: PROTOCOL_VERSION,
-      agentInfo: { name: "codebuddy-tern", title: "CodeBuddy (Tern)", version: "0.1.0" },
+      agentInfo: { name: "codebuddy-tern", title: "CodeBuddy (Tern)", version: "0.1.1" },
       authMethods: [],
       agentCapabilities: {
         loadSession: true,

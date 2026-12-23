@@ -211,10 +211,11 @@ if (target === 'hermes') {
   const cb = resolveCodebuddyBin();
   if (!skipPluginInstall) {
     if (!skipCodebuddy) {
-      run(cb, ['plugin', 'marketplace', 'add', remoteRepo], { allowFail: true });
-      run(cb, ['plugin', 'marketplace', 'update', 'codebuddy-tern'], { allowFail: true });
+      // marketplace add/update must succeed so we never silently reuse a stale checkout.
+      run(cb, ['plugin', 'marketplace', 'add', remoteRepo], { quiet: true });
+      run(cb, ['plugin', 'marketplace', 'update', 'codebuddy-tern'], { quiet: true });
       const inst = run(cb, ['plugin', 'install', 'tern@codebuddy-tern', '--scope', scope], { quiet: true, allowFail: true });
-      if (!inst.ok) run(cb, ['plugin', 'update', 'tern@codebuddy-tern'], { allowFail: true });
+      if (!inst.ok) run(cb, ['plugin', 'update', 'tern@codebuddy-tern'], { quiet: true });
     }
     run(ternBin, ['plugin', 'install', `github.com/${remoteRepo}/codebuddy/tern-plugin`, '--force']);
   }
@@ -224,7 +225,11 @@ if (target === 'hermes') {
   let adapter = null;
   if (fs.existsSync(cacheRoot)) {
     const versions = fs.readdirSync(cacheRoot).filter((v) => {
-      try { return fs.statSync(path.join(cacheRoot, v, 'dist', 'codebuddy-acp.mjs')).isFile(); } catch { return false; }
+      try {
+        const dir = path.join(cacheRoot, v);
+        if (fs.existsSync(path.join(dir, '.orphaned_at'))) return false;
+        return fs.statSync(path.join(dir, 'dist', 'codebuddy-acp.mjs')).isFile();
+      } catch { return false; }
     });
     versions.sort((a, b) => fs.statSync(path.join(cacheRoot, a, 'dist', 'codebuddy-acp.mjs')).mtimeMs - fs.statSync(path.join(cacheRoot, b, 'dist', 'codebuddy-acp.mjs')).mtimeMs);
     if (versions.length) adapter = path.join(cacheRoot, versions[versions.length - 1], 'dist', 'codebuddy-acp.mjs');

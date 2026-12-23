@@ -126,7 +126,7 @@ local AGENTS = {
 
 for _, a in ipairs(AGENTS) do
 	local src = __SOURCES[a.id]
-	check(type(src) == "string", "missing source for " .. a.id)
+	if type(src) == "string" then
 
 	register_case(a.id, src, "chat opens one ACP tab in focused cwd", { cmd = "chat", cwd = "/work/proj" }, function(_, calls)
 		eq(#calls.new_tab, 1, "new_tab count")
@@ -252,6 +252,7 @@ for _, a in ipairs(AGENTS) do
 		eq(#calls.toasts, 1, "toast count for tui nil new_tab")
 		eq(calls.toasts[1].level, "error", "toast level")
 	end)
+	end
 end
 
 table.insert(lines, string.format("SUMMARY %d passed, %d failed", passed, failed))

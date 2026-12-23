@@ -1,0 +1,217 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const installer = path.join(root, 'scripts', 'install.mjs');
+
+function writeStub(binDir, name, scriptBody) {
+  const p = path.join(binDir, name);
+  fs.writeFileSync(p, `#!/usr/bin/env node\nconst fs = require('node:fs');\nconst path = require('node:path');\n${scriptBody}\n`, { mode: 0o755 });
+}
+
+function makeSandbox({ cacheVersions = [], orphanedVersions = [], failSteps = [], cbCacheVersion = '0.1.1', settings } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tern-remote-install-test-'));
+  const home = path.join(dir, 'home');
+  const binDir = path.join(dir, 'bin');
+  const ternCfg = path.join(dir, 'tern-cfg');
+  const cbCfg = path.join(dir, 'cb-cfg');
+  const callsLog = path.join(dir, 'calls.jsonl');
+  for (const d of [home, binDir, ternCfg, cbCfg]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(home, '.zshrc'), 'export KEEP_ME=1\n');
+
+  for (const v of cacheVersions) {
+    const cacheDir = path.join(cbCfg, 'plugins', 'cache', 'codebuddy-tern', 'tern', v);
+    fs.mkdirSync(path.join(cacheDir, 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(cacheDir, 'dist', 'codebuddy-acp.mjs'), `// cached adapter ${v}\n`);
+    if (orphanedVersions.includes(v)) {
+      fs.writeFileSync(path.join(cacheDir, '.orphaned_at'), '1234567890');
+    }
+  }
+  if (settings) {
+    fs.writeFileSync(path.join(ternCfg, 'settings.json'), JSON.stringify(settings, null, 2));
+  }
+
+  const failList = JSON.stringify(failSteps);
+  writeStub(binDir, 'tern', `
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(callsLog)}, JSON.stringify({ bin: 'tern', args }) + '\\n');
+if (args[0] === 'plugin' && args[1] === 'dir') {
+  const pd = path.join(process.env.TERN_CONFIG_DIR, 'plugins');
+  fs.mkdirSync(pd, { recursive: true });
+  console.log(pd);
+  process.exit(0);
+}
+if (args[0] === 'plugin' && args[1] === 'install') {
+  if (${failList}.includes('tern-plugin-install')) {
+    console.error('simulated tern plugin install failure');
+    process.exit(1);
+  }
+  const url = args[2] || '';
+  const name = url.includes('/hermes/') ? 'hermes' : 'codebuddy';
+  const dst = path.join(process.env.TERN_CONFIG_DIR, 'plugins', name);
+  fs.mkdirSync(dst, { recursive: true });
+  fs.writeFileSync(path.join(dst, 'plugin.toml'), 'schema = 1\\n');
+  process.exit(0);
+}
+process.exit(0);
+`);
+  writeStub(binDir, 'codebuddy', `
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(callsLog)}, JSON.stringify({ bin: 'codebuddy', args }) + '\\n');
+let step = null;
+if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'add') step = 'marketplace-add';
+else if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'update') step = 'marketplace-update';
+else if (args[0] === 'plugin' && args[1] === 'install') step = 'install';
+else if (args[0] === 'plugin' && args[1] === 'update') step = 'update';
+if (step && ${failList}.includes(step)) {
+  console.error('simulated ' + step + ' failure');
+  process.exit(1);
+}
+if ((step === 'install' || step === 'update') && process.env.FAKE_CB_CACHE_VERSION) {
+  const v = process.env.FAKE_CB_CACHE_VERSION;
+  const dst = path.join(process.env.CODEBUDDY_CONFIG_DIR, 'plugins', 'cache', 'codebuddy-tern', 'tern', v, 'dist');
+  fs.mkdirSync(dst, { recursive: true });
+  fs.writeFileSync(path.join(dst, 'codebuddy-acp.mjs'), '// fresh adapter ' + v + '\\n');
+}
+process.exit(0);
+`);
+  writeStub(binDir, 'hermes', `
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(callsLog)}, JSON.stringify({ bin: 'hermes', args }) + '\\n');
+if (args[0] === 'acp' && args[1] === '--check') console.log('Hermes ACP check OK');
+process.exit(0);
+`);
+
+  const env = {
+    ...process.env,
+    HOME: home,
+    PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
+    TERN_EXE: path.join(binDir, 'tern'),
+    TERN_CONFIG_DIR: ternCfg,
+    CODEBUDDY_CONFIG_DIR: cbCfg,
+    FAKE_CB_CACHE_VERSION: cbCacheVersion,
+    NO_PROXY: '*',
+    HTTPS_PROXY: '',
+    HTTP_PROXY: '',
+  };
+
+  const runInstall = (target, extraArgs = []) => spawnSync(process.execPath, [installer, target, ...extraArgs], { env, encoding: 'utf8', timeout: 20000 });
+  const readSettings = () => JSON.parse(fs.readFileSync(path.join(ternCfg, 'settings.json'), 'utf8'));
+  const readCalls = () => (fs.existsSync(callsLog) ? fs.readFileSync(callsLog, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+
+  return { dir, ternCfg, cbCfg, home, runInstall, readSettings, readCalls };
+}
+
+test('remote CodeBuddy install registers the freshly cached adapter and installs Tern plugin', () => {
+  const sb = makeSandbox({ cbCacheVersion: '0.1.1' });
+  try {
+    const r = sb.runInstall('codebuddy', ['--from-github', 'acme/plugins', '--shell-hook']);
+    assert.equal(r.status, 0, `expected success: ${r.stdout}\n${r.stderr}`);
+    const s = sb.readSettings();
+    const cb = s.agents.custom.find((a) => a.id === 'codebuddy');
+    assert.ok(cb.args[0].endsWith('/0.1.1/dist/codebuddy-acp.mjs'), `unexpected adapter path: ${cb.args[0]}`);
+    assert.ok(fs.existsSync(cb.args[0]));
+    const calls = sb.readCalls();
+    assert.ok(calls.some((c) => c.bin === 'codebuddy' && c.args.join(' ') === 'plugin marketplace add acme/plugins'));
+    assert.ok(calls.some((c) => c.bin === 'codebuddy' && c.args.join(' ') === 'plugin marketplace update codebuddy-tern'));
+    assert.ok(calls.some((c) => c.bin === 'codebuddy' && c.args.join(' ') === 'plugin install tern@codebuddy-tern --scope user'));
+    assert.ok(calls.some((c) => c.bin === 'tern' && c.args.includes('github.com/acme/plugins/codebuddy/tern-plugin') && c.args.includes('--force')));
+    assert.ok(fs.readFileSync(path.join(sb.home, '.zshrc'), 'utf8').includes('# >>> codebuddy-tern acp >>>'));
+  } finally {
+    fs.rmSync(sb.dir, { recursive: true, force: true });
+  }
+});
+
+test('remote CodeBuddy install fails loudly on marketplace update failure instead of using stale cache', () => {
+  const sb = makeSandbox({
+    cacheVersions: ['0.1.0'],
+    failSteps: ['marketplace-update'],
+    settings: { agents: { custom: [{ id: 'codebuddy', name: 'PriorAgent', command: '/prior/adapter.mjs', args: [] }] } },
+  });
+  try {
+    const r = sb.runInstall('codebuddy', ['--from-github', 'acme/plugins']);
+    assert.notEqual(r.status, 0, `must not exit 0 when marketplace update fails and stale cache exists:\n${r.stdout}`);
+    assert.ok(!(r.stdout || '').includes('Ready!'), 'must not print Ready! on failed marketplace update');
+    assert.ok((r.stderr || '').includes('simulated marketplace-update failure'), `stderr should surface underlying cause: ${r.stderr}`);
+    assert.equal(sb.readSettings().agents.custom[0].name, 'PriorAgent', 'settings.json must remain untouched on failure');
+    assert.ok(!fs.existsSync(path.join(sb.ternCfg, 'plugins', 'codebuddy')), 'Tern plugin must not be installed when marketplace step failed');
+  } finally {
+    fs.rmSync(sb.dir, { recursive: true, force: true });
+  }
+});
+
+test('remote CodeBuddy install fails loudly when both plugin install and update fail despite old cache', () => {
+  const sb = makeSandbox({
+    cacheVersions: ['0.1.0'],
+    failSteps: ['install', 'update'],
+  });
+  try {
+    const r = sb.runInstall('codebuddy', ['--from-github', 'acme/plugins']);
+    assert.notEqual(r.status, 0, `must not fall back to stale cache silently:\n${r.stdout}`);
+    assert.ok(!(r.stdout || '').includes('Ready!'));
+  } finally {
+    fs.rmSync(sb.dir, { recursive: true, force: true });
+  }
+});
+
+test('remote CodeBuddy install falls back to plugin update when plugin install fails and update succeeds', () => {
+  const sb = makeSandbox({ failSteps: ['install'], cbCacheVersion: '0.1.2' });
+  try {
+    const r = sb.runInstall('codebuddy', ['--from-github', 'acme/plugins']);
+    assert.equal(r.status, 0, `expected update fallback to succeed: ${r.stdout}\n${r.stderr}`);
+    assert.ok(sb.readCalls().some((c) => c.bin === 'codebuddy' && c.args[1] === 'update'));
+    assert.ok(sb.readSettings().agents.custom.find((a) => a.id === 'codebuddy').args[0].endsWith('/0.1.2/dist/codebuddy-acp.mjs'));
+  } finally {
+    fs.rmSync(sb.dir, { recursive: true, force: true });
+  }
+});
+
+test('remote CodeBuddy install --skip-codebuddy skips CodeBuddy CLI but keeps Tern plugin install', () => {
+  const sb = makeSandbox({ cacheVersions: ['0.1.0'] });
+  try {
+    const r = sb.runInstall('codebuddy', ['--from-github', 'acme/plugins', '--skip-codebuddy']);
+    assert.equal(r.status, 0, `expected success with --skip-codebuddy: ${r.stderr}`);
+    assert.ok(!sb.readCalls().some((c) => c.bin === 'codebuddy'), 'codebuddy CLI should not be invoked with --skip-codebuddy');
+    assert.ok(sb.readSettings().agents.custom.find((a) => a.id === 'codebuddy').args[0].endsWith('/0.1.0/dist/codebuddy-acp.mjs'));
+    assert.ok(fs.existsSync(path.join(sb.ternCfg, 'plugins', 'codebuddy', 'plugin.toml')));
+  } finally {
+    fs.rmSync(sb.dir, { recursive: true, force: true });
+  }
+});
+
+test('remote CodeBuddy adapter lookup skips orphaned cache directories', () => {
+  const sb = makeSandbox({
+    cacheVersions: ['0.1.0', '0.1.1'],
+    orphanedVersions: ['0.1.1'],
+  });
+  try {
+    // Touch orphaned 0.1.1 so its mtime is strictly newer than 0.1.0.
+    const orphanAdapter = path.join(sb.cbCfg, 'plugins', 'cache', 'codebuddy-tern', 'tern', '0.1.1', 'dist', 'codebuddy-acp.mjs');
+    const future = new Date(Date.now() + 60_000);
+    fs.utimesSync(orphanAdapter, future, future);
+    const r = sb.runInstall('codebuddy', ['--from-github', 'acme/plugins', '--skip-codebuddy']);
+    assert.equal(r.status, 0, r.stderr);
+    const cb = sb.readSettings().agents.custom.find((a) => a.id === 'codebuddy');
+    assert.ok(cb.args[0].includes('/0.1.0/'), `expected non-orphaned 0.1.0 adapter, got ${cb.args[0]}`);
+  } finally {
+    fs.rmSync(sb.dir, { recursive: true, force: true });
+  }
+});
+
+test('remote Hermes install still works and records custom agent', () => {
+  const sb = makeSandbox();
+  try {
+    const r = sb.runInstall('hermes', ['--from-github', 'acme/plugins', '--skip-check']);
+    assert.equal(r.status, 0, r.stderr);
+    const h = sb.readSettings().agents.custom.find((a) => a.id === 'hermes');
+    assert.ok(h && JSON.stringify(h.args) === JSON.stringify(['acp']));
+    assert.ok(fs.existsSync(path.join(sb.ternCfg, 'plugins', 'hermes', 'plugin.toml')));
+  } finally {
+    fs.rmSync(sb.dir, { recursive: true, force: true });
+  }
+});

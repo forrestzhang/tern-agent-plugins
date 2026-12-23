@@ -40,7 +40,14 @@ Agent-specific requirements:
 
 Examples below use **`forrestzhang/tern-agent-plugins`**, matching this repository's `origin`. Replace it with `<owner>/<repo>` if you deploy from a fork.
 
-> **Important**: `--from-github` installs, `codebuddy plugin marketplace add <owner>/<repo>`, and `tern plugin install github.com/<owner>/<repo>/...` all fetch the pushed GitHub repository (default branch). They only work **after** the repository is committed and pushed to GitHub. Until then, use **Option A (local clone install)** below.
+> **Important**: `--from-github` installs, `codebuddy plugin marketplace add <owner>/<repo>`, and `tern plugin install github.com/<owner>/<repo>/...` all fetch the pushed GitHub repository (default branch). They only work **after** the repository is committed and pushed to GitHub.
+
+> **Network / HTTPS proxy note**: both `tern plugin install` and `codebuddy plugin marketplace add` clone from GitHub over **HTTPS** (`https://github.com/...`), never SSH. If `github.com:443` is not directly reachable from your network and you use a local HTTP proxy, export `HTTPS_PROXY` / `HTTP_PROXY` (or configure git's `http.proxy` for `https://github.com`) in the shell before running `--from-github`; otherwise `git clone` can hang until the installer's 120 s per-command timeout:
+> ```sh
+> export HTTPS_PROXY=http://127.0.0.1:10808 HTTP_PROXY=http://127.0.0.1:10808
+> # or persist for GitHub only in git (used by git-based clones):
+> # git config --global http.https://github.com.proxy http://127.0.0.1:10808
+> ```
 
 ### Settings backups and state files
 
@@ -196,7 +203,7 @@ tern plugin install github.com/forrestzhang/tern-agent-plugins/hermes/tern-plugi
 ### Checks
 
 ```sh
-tern plugin list        # Expect codebuddy 0.1.0 and/or hermes 0.2.0, window status ready ("就绪")
+tern plugin list        # Expect codebuddy 0.1.1 and/or hermes 0.2.0, window status ready ("就绪")
 codebuddy plugin list   # Expect tern@codebuddy-tern, Status: enabled (if CodeBuddy plugin installed)
 hermes acp --check      # Hermes only: Hermes ACP check OK
 ```
@@ -256,13 +263,19 @@ node /tmp/tern-install.mjs codebuddy --from-github forrestzhang/tern-agent-plugi
 node /tmp/tern-install.mjs hermes --from-github forrestzhang/tern-agent-plugins
 ```
 
-Re-running updates the marketplace checkout, CodeBuddy plugin, Tern companion plugin (`--force`), and points `agents.custom` at the newest cached adapter. To update only the official CLI pieces manually:
+What re-running updates—and what it cannot update without a version bump:
+
+- **Always updated**: the Tern companion plugin (`tern plugin install ... --force` replaces the copied directory, so palette `window.luau` changes apply immediately), the CodeBuddy marketplace checkout (`marketplace update`), and the `agents.custom.codebuddy` adapter path in `settings.json` (re-pointed to the newest non-orphaned cache directory that contains `dist/codebuddy-acp.mjs`).
+- **Updated only when `version` is bumped**: the CodeBuddy plugin payload itself (`dist/codebuddy-acp.mjs` adapter, `dist/mcp-server.mjs`, Mod `hooks/`, skills, slash commands). CodeBuddy stores plugin files in an **immutable cache keyed by `version`**. If commits on GitHub keep the same `version`, re-running `--from-github`—and even a manual `codebuddy plugin update`—reports success but **leaves the cached `0.x.y` files unchanged**. You can end up with a new `window.luau` paired with an old adapter/MCP if you push CodeBuddy code changes without bumping `version`. For every CodeBuddy code change meant for `--from-github` users, bump `version` consistently in `codebuddy/.codebuddy-plugin/plugin.json`, `codebuddy/.codebuddy-plugin/marketplace.json`, root `.codebuddy-plugin/marketplace.json`, `codebuddy/package.json` (+ lockfile), `codebuddy/tern-plugin/plugin.toml`, and rebuild `dist/` (`node scripts/check.mjs` enforces version consistency).
+- **Fail-fast behavior**: `--from-github` CodeBuddy mode aborts with a non-zero exit and prints the underlying CLI error if `marketplace add`, `marketplace update`, or both `plugin install` and fallback `plugin update` fail—it never silently falls back to an old cache or reports `Ready!`. `settings.json` is not modified on such failures. (`--skip-codebuddy` explicitly opts out of CodeBuddy CLI calls and reuses an existing non-orphaned cache.)
+
+To update only the official CLI pieces manually (still subject to the version-keyed cache rule above):
 
 ```sh
 codebuddy plugin marketplace update codebuddy-tern
 codebuddy plugin update tern@codebuddy-tern
 tern plugin install github.com/forrestzhang/tern-agent-plugins/codebuddy/tern-plugin --force
-# Then re-run install.mjs --from-github so settings.json points at the new cache version path.
+# Then re-run install.mjs --from-github so settings.json points at the new non-orphaned cache version path.
 ```
 
 ---
@@ -351,6 +364,12 @@ Then quit Tern and remove the `codebuddy` / `hermes` entries from `agents.custom
 7. **Debug logs for the CodeBuddy ACP adapter**
    Set `CODEBUDDY_TERN_DEBUG=/tmp/cb-tern-acp.jsonl` in the environment launching the adapter (e.g. Tern) to log ACP `initialize`, `session/new`, `session/prompt` and CLI `result` frames as JSONL. Logs contain local paths and prompt text—delete them when done.
 
+8. **`--from-github` hangs on `git clone` or times out after 120 s**
+   `tern plugin install` and `codebuddy plugin marketplace add` use HTTPS to `github.com:443`, not SSH. Set `HTTPS_PROXY` / `HTTP_PROXY` (or `git config http.https://github.com.proxy`) for a network that requires a proxy—see the network note in [Prerequisites](#github-coordinates-and-fork-note).
+
+9. **Re-ran `--from-github` but CodeBuddy adapter/MCP changes did not appear, or install says `Command failed: ... codebuddy plugin ...`**
+   If you pushed changes without bumping `version`, CodeBuddy's version-keyed cache was not replaced—bump `version` and re-run `--from-github`. If `--from-github` exited non-zero with a `Command failed` message from a `codebuddy plugin` step, the marketplace or plugin fetch failed (often network/proxy related); `settings.json` was left untouched. Fix network/proxy settings (and make sure no `codebuddy-tern` marketplace pointing at a different local path is shadowing it via `codebuddy plugin marketplace list`) and re-run.
+
 ---
 
 ## 9. Verifying a checkout before or after install (developers)
@@ -358,7 +377,8 @@ Then quit Tern and remove the `codebuddy` / `hermes` entries from `agents.custom
 From the repository root:
 
 ```sh
-node scripts/check.mjs                              # manifests, marketplace versions, prebuilt bundles
+node scripts/check.mjs                              # manifests, version consistency, prebuilt bundles
+node --test tests/remote-install.test.mjs tests/check-versions.test.mjs  # remote install / version sync tests (stub CLIs)
 node --test hermes/tests/install.test.mjs           # Hermes installer unit tests
 
 cd codebuddy

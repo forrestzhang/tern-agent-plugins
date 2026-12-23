@@ -99,7 +99,7 @@ tern plugin install github.com/forrestzhang/tern-agent-plugins/codebuddy/tern-pl
 ### 安装后验证与启动
 
 ```sh
-tern plugin list          # 应包含 codebuddy 0.1.0，状态“就绪”
+tern plugin list          # 应包含 codebuddy 0.1.1，状态“就绪”
 codebuddy plugin list     # 应包含 tern@codebuddy-tern，Status: enabled
 ```
 
@@ -117,7 +117,8 @@ codebuddy plugin list     # 应包含 tern@codebuddy-tern，Status: enabled
   codebuddy plugin update tern@codebuddy-tern
   tern plugin install github.com/forrestzhang/tern-agent-plugins/codebuddy/tern-plugin --force
   ```
-  重新运行一次 `install.mjs codebuddy --from-github forrestzhang/tern-agent-plugins` 会自动把新版本的缓存适配器路径更新到 Tern 设置里。
+  更推荐直接重新下载并运行最新 `install.mjs`：`node scripts/install.mjs codebuddy --from-github forrestzhang/tern-agent-plugins`，它会刷新市场与 Tern 插件（`--force`），并把 `settings.json` 指向最新的非孤儿缓存适配器路径；若 `marketplace add` / `update` 或 `plugin install`（含回退 `update`）失败会直接报错退出、不改 `settings.json`，不会悄悄沿用旧缓存。
+  - **注意版本号规则**：CodeBuddy 插件缓存按 `version` 不可变存放。只有 `version` 递增时，缓存里的 `codebuddy-acp.mjs` / `mcp-server.mjs` / `hooks/` 等才会真正刷新；只推代码不升版本号时，重跑脚本（或手动 `codebuddy plugin update`）只会更新 Tern 伴侣插件的 `window.luau`，**不会**更新 CodeBuddy 缓存里的适配器和 MCP/Mod 代码。本地克隆安装则无此限制（`settings.json` 直接指向工作区 `codebuddy/dist/codebuddy-acp.mjs`）。
 - **卸载**：
   - 本地克隆安装：`node scripts/uninstall.mjs codebuddy --codebuddy`（`--codebuddy` 表示同时卸载 CodeBuddy 侧的 `tern@codebuddy-tern` 插件，不加则只清理 Tern 侧）。
   - `--from-github` 安装：
@@ -222,3 +223,7 @@ tern plugin list          # 应包含 hermes 0.2.0，状态“就绪”
    在 CodeBuddy 会话内执行 `/reload-plugins` 或重启会话；`codebuddy plugin list` 确认 `tern@codebuddy-tern` 为 `enabled`；确认缓存目录下 `dist/mcp-server.mjs` 存在。
 4. **`hermes acp --check` 失败导致 Hermes 安装中止**
    按输出提示同步 Hermes 的 ACP extra 后重试；如果只是想临时跳过检查（例如离线环境），给脚本加 `--skip-check`（本地与 `--from-github` 模式均支持）。详见 `hermes/README.md`。
+5. **`--from-github` 卡在 git clone 或 120 秒超时**
+   `tern plugin install` 与 `codebuddy plugin marketplace add` 都通过 **HTTPS**（`https://github.com/...`）克隆 GitHub，不走 SSH。若网络环境直连 `github.com:443` 需要走本地 HTTP 代理，请先设置代理环境变量再运行（`export HTTPS_PROXY=http://127.0.0.1:10808 HTTP_PROXY=http://127.0.0.1:10808`），或在 git 中为 GitHub 配置代理：`git config --global http.https://github.com.proxy http://127.0.0.1:10808`。
+6. **远程安装报 `Command failed: ... codebuddy plugin ...` 或提示 `marketplace` 已存在异常**
+   新版远程安装器在 `codebuddy` 市场/插件拉取失败时会直接中止且不写 `settings.json`。先运行 `codebuddy plugin marketplace list` 检查是否已有 `codebuddy-tern` 市场指向了其他旧本地路径；若有，用 `codebuddy plugin marketplace remove codebuddy-tern` 移除后再重跑 `--from-github`。

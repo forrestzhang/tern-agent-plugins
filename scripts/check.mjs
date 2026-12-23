@@ -35,7 +35,29 @@ if (!fs.existsSync(mpPath)) {
       if (entry.version && pj.version && entry.version !== pj.version) {
         errors.push(`marketplace version ${entry.version} != plugin.json version ${pj.version} for ${entry.name}`);
       }
+      const pkgPath = path.join(pluginDir, 'package.json');
+      if (fs.existsSync(pkgPath)) {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        if (pkg.version && pkg.version !== pj.version) {
+          errors.push(`package.json version ${pkg.version} != plugin.json version ${pj.version} in ${entry.source}`);
+        }
+      }
       ok(`marketplace plugin ${entry.name} -> ${entry.source}`);
+    }
+  }
+}
+
+// Per-agent local marketplaces (codebuddy/.codebuddy-plugin/marketplace.json) must agree with plugin.json too.
+for (const agent of fs.readdirSync(root)) {
+  const subMpPath = path.join(root, agent, '.codebuddy-plugin', 'marketplace.json');
+  if (!fs.existsSync(subMpPath)) continue;
+  const subMp = JSON.parse(fs.readFileSync(subMpPath, 'utf8'));
+  for (const entry of subMp.plugins || []) {
+    const pjPath = path.join(path.resolve(path.dirname(subMpPath), '..', entry.source || './'), '.codebuddy-plugin', 'plugin.json');
+    if (!fs.existsSync(pjPath)) continue;
+    const pj = JSON.parse(fs.readFileSync(pjPath, 'utf8'));
+    if (entry.version && pj.version && entry.version !== pj.version) {
+      errors.push(`${agent}/.codebuddy-plugin/marketplace.json version ${entry.version} != plugin.json version ${pj.version}`);
     }
   }
 }
@@ -53,6 +75,16 @@ for (const agent of agentDirs) {
   const idMatch = /^id\s*=\s*"([^"]+)"/m.exec(toml);
   if (!idMatch) errors.push(`${agent}/tern-plugin/plugin.toml missing string id`);
   else ok(`Tern companion plugin ${idMatch[1]} (${agent}/tern-plugin)`);
+  const verMatch = /^version\s*=\s*"([^"]+)"/m.exec(toml);
+  const pjPath = path.join(root, agent, '.codebuddy-plugin', 'plugin.json');
+  const pkgPath = path.join(root, agent, 'package.json');
+  const refPath = fs.existsSync(pjPath) ? pjPath : (fs.existsSync(pkgPath) ? pkgPath : null);
+  if (verMatch && refPath) {
+    const refVer = JSON.parse(fs.readFileSync(refPath, 'utf8')).version;
+    if (refVer && verMatch[1] !== refVer) {
+      errors.push(`${agent} tern-plugin/plugin.toml version ${verMatch[1]} != ${path.relative(root, refPath)} version ${refVer}`);
+    }
+  }
 }
 
 // 3. Committed prebuilt CodeBuddy bundles

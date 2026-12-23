@@ -53,7 +53,7 @@ function buildSuiteChunk(emitLua) {
     return `[${luaString(a.id)}] = [${sep}[${src}]${sep}]`;
   });
   const suite = fs.readFileSync(path.join(root, 'tests/window-plugins/suite.lua'), 'utf8');
-  return `local __SOURCES = {\n${entries.join(',\n')}\n}\nlocal __emit = function(s) ${emitLua}(s) end\n${suite}\n`;
+  return `local __SOURCES = {\n${entries.join(',\n')}\n}\nlocal __emit = function(s) ${emitLua}(s) end\nlocal __ok, __err = xpcall(function()\n${suite}\nend, function(e) return tostring(e) end)\nif not __ok then __emit("HARNESS ERROR: " .. tostring(__err) .. "\\nSUMMARY 0 passed, 1 failed\\n") end\n`;
 }
 
 function resolveLuau() {

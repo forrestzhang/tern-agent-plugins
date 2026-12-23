@@ -16,6 +16,8 @@ jobs:
           node-version: '22'
       - name: Check marketplace, manifests and committed bundles
         run: node scripts/check.mjs
+      - name: Test remote install script and version consistency checks
+        run: node --test tests/remote-install.test.mjs tests/check-versions.test.mjs
 
   codebuddy:
     name: CodeBuddy plugin (typecheck, tests, prebuilt dist)
