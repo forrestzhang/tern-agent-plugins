@@ -1,0 +1,6 @@
+schema = 1
+id = "codebuddy"
+name = "CodeBuddy"
+version = "0.1.0"
+description = "Native CodeBuddy coding agent blocks, prompt routing and session resume for Tern."
+window = "window.luau"

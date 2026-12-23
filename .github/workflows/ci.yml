@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  repo-check:
+    name: Repository consistency
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check marketplace, manifests and committed bundles
+        run: node scripts/check.mjs
+
+  codebuddy:
+    name: CodeBuddy plugin (typecheck, tests, prebuilt dist)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: codebuddy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build bundles
+        run: npm run build
+      - name: Verify committed dist/ is up to date
+        run: git diff --exit-code -- dist/
+      - name: Unit tests
+        run: npm run test:unit
+
+  hermes:
+    name: Hermes integration scripts
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hermes
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run script unit tests
+        run: npm run test:unit

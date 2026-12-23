@@ -1,0 +1,33 @@
+{
+  "name": "codebuddy-tern",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "CodeBuddy plugin and ACP adapter for native Tern integration: native agent chat, TSP views, OSC 7501 status, and pane control.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && npm run test:unit && npm run test:mod && npm run test:mcp && npm run test:tern",
+    "test:unit": "node scripts/run-node-tests.mjs",
+    "test:mod": "node scripts/run-mod-tests.mjs",
+    "test:mcp": "node scripts/test-mcp.mjs",
+    "test:tern": "node scripts/test-tern-plugin.mjs",
+    "validate": "codebuddy plugin validate .",
+    "setup": "node scripts/install.mjs",
+    "uninstall": "node scripts/uninstall.mjs"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "1.9.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@stencil-hq/tern": "1.0.2",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.8.0"
+  }
+}

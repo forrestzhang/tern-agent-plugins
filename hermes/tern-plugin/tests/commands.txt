@@ -1,0 +1,7 @@
+# The plugin package loads and its native chat command opens a real Hermes ACP tab.
+size 1280 800
+ready
+plugins run plugin.hermes.chat
+plugins expect "Hermes"
+wait 500
+shot hermes-chat

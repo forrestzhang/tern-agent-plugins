@@ -1,0 +1,24 @@
+#!/bin/sh
+# Open files passed by CodeBuddy (git, external editor) in Tern native file blocks.
+TERN_BIN="${TERN_EXE:-tern}"
+if [ ! -x "$TERN_BIN" ] && [ -x "/Applications/Tern.app/Contents/MacOS/tern" ]; then
+  TERN_BIN="/Applications/Tern.app/Contents/MacOS/tern"
+fi
+if [ -n "$TERMINAL_FALLBACK_EDITOR" ]; then
+  FALLBACK="$TERMINAL_FALLBACK_EDITOR"
+elif [ -n "$CODEBUDDY_FALLBACK_EDITOR" ]; then
+  FALLBACK="$CODEBUDDY_FALLBACK_EDITOR"
+else
+  FALLBACK="vi"
+fi
+
+if [ "$#" -eq 0 ]; then
+  exec sh -c "$FALLBACK"
+fi
+
+if "$TERN_BIN" open --wait "$@" 2>/dev/null; then
+  exit 0
+fi
+
+# Fallback outside Tern or if Tern is unavailable.
+exec sh -c "$FALLBACK \"\$@\"" fallback "$@"

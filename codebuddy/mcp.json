@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "tern": {
+      "command": "node",
+      "args": ["${CODEBUDDY_PLUGIN_ROOT}/dist/mcp-server.mjs"],
+      "cwd": "${CODEBUDDY_PLUGIN_ROOT}"
+    }
+  }
+}

@@ -1,0 +1,4 @@
+{
+  "description": "Native Tern status (OSC 7501) and native file editor integration",
+  "modules": ["./register.ts"]
+}

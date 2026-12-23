@@ -1,0 +1,1054 @@
+import { randomUUID } from 'node:crypto';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { open, readdir, stat } from 'node:fs/promises';
+import { appendFileSync } from 'node:fs';
+import {
+  PROTOCOL_VERSION,
+  RequestError,
+  type Agent,
+  type ForkSessionRequest,
+  type ForkSessionResponse,
+  type McpServer,
+  type PermissionOption,
+  type AgentSideConnection,
+  type AuthenticateRequest,
+  type CancelNotification,
+  type CloseSessionRequest,
+  type InitializeRequest,
+  type InitializeResponse,
+  type ListSessionsRequest,
+  type ListSessionsResponse,
+  type LoadSessionRequest,
+  type LoadSessionResponse,
+  type NewSessionRequest,
+  type NewSessionResponse,
+  type PromptRequest,
+  type PromptResponse,
+  type ResumeSessionRequest,
+  type ResumeSessionResponse,
+  type SessionConfigOption,
+  type SessionModeState,
+  type SessionUpdate,
+  type SetSessionConfigOptionRequest,
+  type SetSessionConfigOptionResponse,
+  type SetSessionModeRequest,
+  type StopReason,
+  } from '@agentclientprotocol/sdk';
+import type { CodebuddyLaunch } from './cli-locator';
+
+function debugLog(tag: string, payload: unknown): void {
+  const file = process.env.CODEBUDDY_TERN_DEBUG;
+  if (!file) return;
+  try {
+    appendFileSync(file, `${JSON.stringify({ t: new Date().toISOString(), tag, payload })}\n`);
+  } catch { /* ignore */ }
+}
+import { CodeBuddyStreamClient, type PermissionCallbackRequest, type PermissionCallbackResult, type StreamClientOptions } from './stream-client';
+import { isRecord, asNumber, asString } from './type-guards';
+import { ToolPresenter, isPlanTool, resultText } from './tool-mapper';
+
+interface ModelOption {
+  id: string;
+  name: string;
+  description?: string;
+  contextWindow?: number;
+  effortOptions?: { value: string; name: string }[];
+}
+
+interface AvailableCommandInfo {
+  name: string;
+  description: string;
+  input?: { hint: string };
+}
+
+interface ActiveTurn {
+  cancelled: boolean;
+  stopReason: StopReason;
+  promise: Promise<PromptResponse>;
+  resolve: (r: PromptResponse) => void;
+  reject: (err: Error) => void;
+}
+
+interface SessionState {
+  acpSessionId: string;
+  cwd: string;
+  client: CodeBuddyStreamClient;
+  presenter: ToolPresenter;
+  currentModelId?: string;
+  currentModeId: string;
+  effort?: string;
+  models: ModelOption[];
+  commands: AvailableCommandInfo[];
+  mcpServers: Record<string, unknown>;
+  additionalDirectories: string[];
+  alwaysAllowRules: { toolName: string; ruleContent?: string }[];
+  activeTurn?: ActiveTurn;
+  replaying: boolean;
+  disposed: boolean;
+  turnQueue: Promise<unknown>;
+  cancelSignal: Promise<null>;
+  cancelTrigger: () => void;
+  streamedByMessage: Map<string, { text: string; thought: string }>;
+  currentStreamMessageId?: string;
+  terminalSupported: boolean;
+}
+
+export interface CodebuddyAcpOptions {
+  cliLaunch?: CodebuddyLaunch;
+  /** Path to bundled Tern MCP server (.mjs) to auto-mount into CodeBuddy sessions. */
+  ternMcpServerPath?: string;
+  /** Additional MCP config path passed verbatim. */
+  extraEnv?: Record<string, string>;
+}
+
+const DEFAULT_MODES: SessionModeState = {
+  currentModeId: 'default',
+  availableModes: [
+    { id: 'default', name: 'Always Ask', description: 'Prompts for permission on first use of each tool' },
+    { id: 'acceptEdits', name: 'Accept Edits', description: 'Automatically accepts file edit permissions for the session' },
+    { id: 'plan', name: 'Plan', description: 'Analyze and plan without modifying files or running commands' },
+    { id: 'auto', name: 'Auto', description: 'AI reviewer approves or denies permission prompts automatically' },
+    { id: 'dontAsk', name: "Don't Ask", description: 'Runs pre-approved and safe actions; denies prompts' },
+    { id: 'bypassPermissions', name: 'Bypass Permissions', description: 'Skips permission prompts (use with care)' },
+  ],
+};
+
+function envArrayToRecord(env: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (Array.isArray(env)) {
+    for (const e of env) {
+      if (isRecord(e) && typeof e.name === 'string' && typeof e.value === 'string') out[e.name] = e.value;
+    }
+  } else if (isRecord(env)) {
+    for (const [k, v] of Object.entries(env)) if (typeof v === 'string') out[k] = v;
+  }
+  return out;
+}
+
+function acpMcpServersToCodebuddy(servers: readonly McpServer[] | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const raw of servers ?? []) {
+    if (typeof raw.name !== 'string') continue;
+    if ('command' in raw) {
+      const entry: Record<string, unknown> = {
+        type: 'stdio',
+        command: raw.command,
+        args: Array.isArray(raw.args) ? raw.args.filter((a): a is string => typeof a === 'string') : [],
+      };
+      const env = envArrayToRecord(raw.env);
+      if (Object.keys(env).length) entry.env = env;
+      out[raw.name] = entry;
+    } else if ('url' in raw) {
+      const t = 'type' in raw ? raw.type : undefined;
+      const entry: Record<string, unknown> = {
+        type: t === 'sse' ? 'sse' : 'http',
+        url: raw.url,
+      };
+      const headers = envArrayToRecord('headers' in raw ? raw.headers : undefined);
+      if (Object.keys(headers).length) entry.headers = headers;
+      out[raw.name] = entry;
+    }
+  }
+  return out;
+}
+
+function parseModels(initResp: Record<string, unknown>, fallbackId?: string): ModelOption[] {
+  const rawModels = isRecord(initResp.models) && Array.isArray(initResp.models.availableModels)
+    ? initResp.models.availableModels
+    : Array.isArray(initResp.models) ? initResp.models : [];
+  const out: ModelOption[] = [];
+  for (const raw of rawModels) {
+    if (!isRecord(raw)) continue;
+    const id = asString(raw.id) ?? asString(raw.value) ?? asString(raw.modelId);
+    if (!id) continue;
+    const name = asString(raw.displayName) ?? asString(raw.name) ?? id;
+    const description = asString(raw.description);
+    let contextWindow = asNumber(raw.maxInputTokens);
+    const effortOptions: { value: string; name: string }[] = [];
+    if (isRecord(raw._meta)) {
+      contextWindow ??= asNumber(raw._meta.maxInputTokens);
+      if (Array.isArray(raw._meta.effortOptions)) {
+        for (const eo of raw._meta.effortOptions) {
+          if (isRecord(eo) && typeof eo.value === 'string') {
+            effortOptions.push({ value: eo.value, name: typeof eo.name === 'string' ? eo.name : eo.value });
+          }
+        }
+      }
+    }
+    out.push({ id, name, ...(description ? { description } : {}), ...(contextWindow ? { contextWindow } : {}), ...(effortOptions.length ? { effortOptions } : {}) });
+  }
+  if (!out.length && fallbackId) out.push({ id: fallbackId, name: fallbackId });
+  return out;
+}
+
+function parseCommands(initResp: Record<string, unknown>, slashCommands: string[] = []): AvailableCommandInfo[] {
+  const out = new Map<string, AvailableCommandInfo>();
+  if (Array.isArray(initResp.commands)) {
+    for (const raw of initResp.commands) {
+      if (isRecord(raw) && typeof raw.name === 'string' && raw.name) {
+        const name = raw.name.replace(/^\//, '');
+        const description = asString(raw.description) ?? name;
+        const hint = asString(raw.argumentHint);
+        out.set(name, { name, description, ...(hint ? { input: { hint } } : {}) });
+      }
+    }
+  }
+  for (const name of slashCommands) {
+    const clean = name.replace(/^\//, '');
+    if (clean && !out.has(clean)) out.set(clean, { name: clean, description: clean });
+  }
+  return [...out.values()];
+}
+
+function contextWindowFor(modelId: string | undefined, models: ModelOption[], lastSize: number): number {
+  const m = models.find((x) => x.id === modelId);
+  return m?.contextWindow ?? lastSize;
+}
+
+export class CodebuddyAcpAgent implements Agent {
+  private conn: AgentSideConnection;
+  private opts: CodebuddyAcpOptions;
+  private sessions = new Map<string, SessionState>();
+  private clientTerminalOutput = false;
+  private contextSizeBySession = new Map<string, number>();
+  private disposed = false;
+
+  constructor(conn: AgentSideConnection, opts: CodebuddyAcpOptions = {}) {
+    this.conn = conn;
+    this.opts = opts;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    for (const s of this.sessions.values()) {
+      s.disposed = true;
+      s.client.close();
+    }
+    this.sessions.clear();
+  }
+
+  async initialize(params: InitializeRequest): Promise<InitializeResponse> {
+    debugLog('acp.initialize', params);
+    const meta = isRecord(params.clientCapabilities?._meta) ? params.clientCapabilities?._meta : {};
+    this.clientTerminalOutput = meta.terminal_output === true || meta.terminal_output_delta === true;
+
+    return {
+      protocolVersion: PROTOCOL_VERSION,
+      agentInfo: { name: 'codebuddy-tern', title: 'CodeBuddy (Tern)', version: '0.1.0' },
+      authMethods: [],
+      agentCapabilities: {
+        loadSession: true,
+        promptCapabilities: { image: true, embeddedContext: true },
+        mcpCapabilities: { http: true, sse: true },
+        sessionCapabilities: { list: {}, fork: {}, resume: {}, close: {} },
+      },
+    };
+  }
+
+  async authenticate(_params: AuthenticateRequest): Promise<void> {
+    // CodeBuddy credentials are shared with the local CLI login (~/.codebuddy).
+  }
+
+  async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
+    debugLog('acp.newSession', params);
+    if (this.disposed) throw RequestError.internalError(undefined, 'Adapter disposed');
+    const session = await this.createSession({
+      sessionId: randomUUID(),
+      cwd: params.cwd,
+      mcpServers: acpMcpServersToCodebuddy(params.mcpServers),
+      additionalDirectories: params.additionalDirectories ?? [],
+      resume: false,
+      replay: false,
+      initialModel: undefined,
+      initialMode: undefined,
+    });
+    const resp = {
+      sessionId: session.acpSessionId,
+      modes: this.buildModes(session),
+      configOptions: this.buildConfigOptions(session),
+      models: {
+        availableModels: session.models.map((m) => ({
+          modelId: m.id,
+          name: m.name,
+          description: m.description,
+          ...(m.effortOptions ? { _meta: { effortOptions: m.effortOptions, ...(m.contextWindow ? { maxInputTokens: m.contextWindow } : {}) } } : {}),
+        })),
+        ...(session.currentModelId ? { currentModelId: session.currentModelId } : {}),
+      },
+    };
+    this.scheduleSessionNotices(session);
+    return resp;
+  }
+
+  async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
+    const session = await this.createSession({
+      sessionId: params.sessionId,
+      cwd: params.cwd,
+      mcpServers: acpMcpServersToCodebuddy(params.mcpServers),
+      additionalDirectories: params.additionalDirectories ?? [],
+      resumeSessionId: params.sessionId,
+      resume: true,
+      replay: true,
+      initialModel: undefined,
+      initialMode: undefined,
+    });
+    // Allow CLI's ResumeReplay stream to arrive and forward it live.
+    await new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, 2500);
+      t.unref?.();
+    });
+    session.replaying = false;
+    const resp = {
+      sessionId: session.acpSessionId,
+      modes: this.buildModes(session),
+      configOptions: this.buildConfigOptions(session),
+    };
+    this.scheduleSessionNotices(session);
+    return resp;
+  }
+
+  async resumeSession(params: ResumeSessionRequest): Promise<ResumeSessionResponse> {
+    const session = await this.createSession({
+      sessionId: params.sessionId,
+      cwd: params.cwd,
+      mcpServers: acpMcpServersToCodebuddy(params.mcpServers),
+      additionalDirectories: params.additionalDirectories ?? [],
+      resumeSessionId: params.sessionId,
+      resume: true,
+      replay: false,
+      initialModel: undefined,
+      initialMode: undefined,
+    });
+    this.scheduleSessionNotices(session);
+    return {
+      modes: this.buildModes(session),
+      configOptions: this.buildConfigOptions(session),
+    };
+  }
+
+  async unstable_forkSession(params: ForkSessionRequest): Promise<ForkSessionResponse> {
+    const session = await this.createSession({
+      sessionId: randomUUID(),
+      cwd: params.cwd,
+      mcpServers: acpMcpServersToCodebuddy(params.mcpServers),
+      additionalDirectories: params.additionalDirectories ?? [],
+      resumeSessionId: params.sessionId,
+      resume: true,
+      forkSession: true,
+      replay: false,
+      initialModel: undefined,
+      initialMode: undefined,
+    });
+    this.scheduleSessionNotices(session);
+    return { sessionId: session.acpSessionId };
+  }
+
+  async closeSession(params: CloseSessionRequest): Promise<void> {
+    const s = this.sessions.get(params.sessionId);
+    if (!s) return;
+    s.disposed = true;
+    this.sessions.delete(params.sessionId);
+    s.client.close();
+  }
+
+  async setSessionMode(params: SetSessionModeRequest): Promise<void> {
+    const s = this.mustSession(params.sessionId);
+    await s.client.setPermissionMode(params.modeId).catch(() => undefined);
+    s.currentModeId = params.modeId;
+    await this.notify(s.acpSessionId, { sessionUpdate: 'current_mode_update', currentModeId: params.modeId });
+    await this.notify(s.acpSessionId, { sessionUpdate: 'config_option_update', configOptions: this.buildConfigOptions(s) });
+  }
+
+  async setSessionConfigOption(params: SetSessionConfigOptionRequest): Promise<SetSessionConfigOptionResponse> {
+    debugLog('acp.setSessionConfigOption', params);
+    const s = this.mustSession(params.sessionId);
+    const value = String(params.value);
+    if (params.configId === 'model') {
+      await s.client.setModel(value).catch(() => undefined);
+      s.currentModelId = value;
+    } else if (params.configId === 'mode') {
+      await s.client.setPermissionMode(value).catch(() => undefined);
+      s.currentModeId = value;
+      await this.notify(s.acpSessionId, { sessionUpdate: 'current_mode_update', currentModeId: value });
+    }
+    const configOptions = this.buildConfigOptions(s);
+    await this.notify(s.acpSessionId, { sessionUpdate: 'config_option_update', configOptions });
+    return { configOptions };
+  }
+
+  async extMethod(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (method === 'session/set_model' || method === '_codebuddy.ai/set_model') {
+      const sid = asString(params.sessionId);
+      const modelId = asString(params.modelId) ?? asString(params.model);
+      if (sid && modelId) {
+        const s = this.mustSession(sid);
+        await s.client.setModel(modelId).catch(() => undefined);
+        s.currentModelId = modelId;
+        await this.notify(s.acpSessionId, { sessionUpdate: 'config_option_update', configOptions: this.buildConfigOptions(s) });
+        return {};
+      }
+    }
+    throw RequestError.methodNotFound(method);
+  }
+
+  async listSessions(params: ListSessionsRequest): Promise<ListSessionsResponse> {
+    const found = await listLocalCodebuddySessions(params.cwd ?? undefined, 100);
+    return { sessions: found };
+  }
+
+  async prompt(params: PromptRequest): Promise<PromptResponse> {
+    debugLog('acp.prompt', params);
+    const s = this.mustSession(params.sessionId);
+    const run = s.turnQueue.then(() => this.runPrompt(s, params));
+    s.turnQueue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  async cancel(params: CancelNotification): Promise<void> {
+    const s = this.sessions.get(params.sessionId);
+    if (!s) return;
+    if (s.activeTurn) {
+      s.activeTurn.cancelled = true;
+      s.activeTurn.stopReason = 'cancelled';
+    }
+    s.cancelTrigger();
+    await s.client.interrupt();
+  }
+
+  private mustSession(id: string): SessionState {
+    const s = this.sessions.get(id);
+    if (!s || s.disposed) throw RequestError.resourceNotFound(id);
+    return s;
+  }
+
+  private async createSession(opts: {
+    sessionId: string;
+    cwd: string;
+    mcpServers: Record<string, unknown>;
+    additionalDirectories: string[];
+    resumeSessionId?: string;
+    resume: boolean;
+    forkSession?: boolean;
+    replay: boolean;
+    initialModel?: string;
+    initialMode?: string;
+  }): Promise<SessionState> {
+    const mcpServers = { ...opts.mcpServers };
+    if (this.opts.ternMcpServerPath && !('tern' in mcpServers) && process.env.CODEBUDDY_TERN_MCP !== '0') {
+      mcpServers.tern = {
+        type: 'stdio',
+        command: process.execPath,
+        args: [this.opts.ternMcpServerPath],
+        env: {
+          ...(process.env.TERN_EXE ? { TERN_EXE: process.env.TERN_EXE } : {}),
+          ...(process.env.TERN_PANE ? { TERN_PANE: process.env.TERN_PANE } : {}),
+          ...(process.env.TERN_DAEMON_SOCKET ? { TERN_DAEMON_SOCKET: process.env.TERN_DAEMON_SOCKET } : {}),
+        },
+      };
+    }
+
+    const mode = opts.initialMode ?? 'default';
+    const { promise: cancelSignal, resolve: resolveCancel } = Promise.withResolvers<null>();
+    const cancelTrigger = (): void => resolveCancel(null);
+    let state: SessionState;
+    const presenter = new ToolPresenter({ cwd: opts.cwd, terminalOutput: this.clientTerminalOutput });
+
+    const clientOpts: StreamClientOptions = {
+      cwd: opts.cwd,
+      command: this.opts.cliLaunch?.command ?? 'codebuddy',
+      prefixArgs: this.opts.cliLaunch?.prefixArgs ?? [],
+      permissionMode: mode,
+      ...(opts.initialModel ? { model: opts.initialModel } : {}),
+      ...(opts.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : {}),
+      ...(opts.forkSession ? { forkSession: true } : {}),
+      ...(!opts.resume && !opts.resumeSessionId ? { sessionId: opts.sessionId } : {}),
+      additionalDirectories: opts.additionalDirectories,
+      mcpServers,
+      ...(this.opts.extraEnv ? { env: this.opts.extraEnv } : {}),
+      onMessage: (msg) => { void this.handleMessage(state, msg); },
+      onPermission: (req) => this.handlePermission(state, req),
+      onElicitation: async () => ({ action: 'cancel' }),
+      onExit: (code) => {
+        if (state.disposed) return;
+        const turn = state.activeTurn;
+        if (turn && code !== null && code !== 0) {
+          state.activeTurn = undefined;
+          turn.resolve({ stopReason: turn.cancelled ? 'cancelled' : 'end_turn' });
+        }
+      },
+    };
+
+    const client = new CodeBuddyStreamClient(clientOpts);
+    state = {
+      acpSessionId: opts.sessionId,
+      cwd: opts.cwd,
+      client,
+      presenter,
+      currentModeId: mode,
+      models: [],
+      commands: [],
+      mcpServers,
+      additionalDirectories: opts.additionalDirectories,
+      alwaysAllowRules: [],
+      replaying: opts.replay,
+      disposed: false,
+      turnQueue: Promise.resolve(),
+      cancelSignal,
+      cancelTrigger,
+      streamedByMessage: new Map(),
+      terminalSupported: this.clientTerminalOutput,
+    };
+
+    client.start();
+    let initResp: Record<string, unknown>;
+    try {
+      initResp = await client.initialize(!opts.replay);
+      debugLog('cli.initResp', { currentModelId: initResp.currentModelId, account: initResp.account, modelsLen: Array.isArray(initResp.models) ? initResp.models.length : typeof initResp.models });
+    } catch (err) {
+      client.close();
+      throw RequestError.internalError({ details: String(err) }, `Failed to initialize CodeBuddy session: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    const curModel = asString(initResp.currentModelId);
+    state.currentModelId = opts.initialModel ?? curModel;
+    state.models = parseModels(initResp, state.currentModelId);
+    state.commands = parseCommands(initResp);
+
+    this.sessions.set(state.acpSessionId, state);
+    return state;
+  }
+
+  private buildModes(s: SessionState): SessionModeState {
+    return {
+      currentModeId: s.currentModeId,
+      availableModes: DEFAULT_MODES.availableModes.map((m) => ({ ...m })),
+    };
+  }
+
+  private buildConfigOptions(s: SessionState): SessionConfigOption[] {
+    const options: SessionConfigOption[] = [
+      {
+        type: 'select',
+        id: 'mode',
+        name: 'Permission Mode',
+        description: 'Controls how CodeBuddy requests permission before making changes',
+        category: 'mode',
+        currentValue: s.currentModeId,
+        options: DEFAULT_MODES.availableModes.map((m) => ({ value: m.id, name: m.name, ...(m.description ? { description: m.description } : {}) })),
+      },
+    ];
+    if (s.models.length) {
+      options.push({
+        type: 'select',
+        id: 'model',
+        name: 'Model',
+        description: 'Select the model to use for this session',
+        category: 'model',
+        currentValue: s.currentModelId ?? s.models[0].id,
+        options: s.models.map((m) => ({ value: m.id, name: m.name, ...(m.description ? { description: m.description } : {}) })),
+      });
+    }
+    return options;
+  }
+
+  private scheduleSessionNotices(s: SessionState): void {
+    const t = setTimeout(() => {
+      if (s.disposed) return;
+      void this.emitCommands(s);
+      void this.notify(s.acpSessionId, { sessionUpdate: 'config_option_update', configOptions: this.buildConfigOptions(s) });
+    }, 120);
+    t.unref?.();
+  }
+
+  private async emitCommands(s: SessionState): Promise<void> {
+    if (!s.commands.length) return;
+    await this.notify(s.acpSessionId, {
+      sessionUpdate: 'available_commands_update',
+      availableCommands: s.commands.map((c) => ({
+        name: c.name,
+        description: c.description,
+        ...(c.input ? { input: { hint: c.input.hint } } : {}),
+      })),
+    });
+  }
+
+  private async notify(sessionId: string, update: SessionUpdate): Promise<void> {
+    try {
+      await this.conn.sessionUpdate({ sessionId, update });
+    } catch { /* client may have detached */ }
+  }
+
+  private async runPrompt(s: SessionState, params: PromptRequest): Promise<PromptResponse> {
+    const { promise, resolve, reject } = Promise.withResolvers<PromptResponse>();
+    const { promise: cancelSignal, resolve: resolveCancel } = Promise.withResolvers<null>();
+    s.cancelSignal = cancelSignal;
+    s.cancelTrigger = () => resolveCancel(null);
+    const turn: ActiveTurn = { cancelled: false, stopReason: 'end_turn', promise, resolve, reject };
+    s.activeTurn = turn;
+    s.streamedByMessage.clear();
+
+    const blocks: Record<string, unknown>[] = [];
+    for (const b of params.prompt) {
+      if (!isRecord(b)) continue;
+      if (b.type === 'text' && typeof b.text === 'string') {
+        blocks.push({ type: 'text', text: b.text });
+      } else if (b.type === 'resource' && isRecord(b.resource) && 'text' in b.resource && typeof b.resource.text === 'string') {
+        const uri = 'uri' in b.resource && typeof b.resource.uri === 'string' ? b.resource.uri : '';
+        blocks.push({ type: 'text', text: `\n[Resource: ${uri}]\n${b.resource.text}\n` });
+      } else if (b.type === 'image' && typeof b.data === 'string' && typeof b.mimeType === 'string') {
+        blocks.push({ type: 'image', source: { type: 'base64', media_type: b.mimeType, data: b.data } });
+      } else if (b.type === 'resource_link' && typeof b.uri === 'string') {
+        blocks.push({ type: 'text', text: `\n[Linked resource: ${b.uri}]` });
+      }
+    }
+
+    if (blocks.length === 0) {
+      s.activeTurn = undefined;
+      return { stopReason: 'end_turn' };
+    }
+
+    s.client.sendUserMessage(blocks);
+    const res = await promise;
+    if (s.activeTurn === turn) s.activeTurn = undefined;
+    return res;
+  }
+
+  private async handleMessage(s: SessionState, msg: Record<string, unknown>): Promise<void> {
+    if (s.disposed) return;
+    const type = msg.type;
+
+    if (type === 'stream_event' && isRecord(msg.event)) {
+      const ev = msg.event;
+      if (ev.type === 'message_start') {
+        const inner = isRecord(ev.message) ? ev.message : undefined;
+        const mid = inner ? asString(inner.id) : undefined;
+        s.currentStreamMessageId = mid ?? randomUUID();
+        if (!s.streamedByMessage.has(s.currentStreamMessageId)) {
+          s.streamedByMessage.set(s.currentStreamMessageId, { text: '', thought: '' });
+        }
+      } else if (ev.type === 'content_block_delta' && isRecord(ev.delta)) {
+        const delta = ev.delta;
+        const mid = s.currentStreamMessageId ?? 'current';
+        if (!s.streamedByMessage.has(mid)) s.streamedByMessage.set(mid, { text: '', thought: '' });
+        const track = s.streamedByMessage.get(mid);
+        if (!track) return;
+        if (delta.type === 'text_delta' && typeof delta.text === 'string') {
+          track.text += delta.text;
+          await this.notify(s.acpSessionId, {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: delta.text },
+            messageId: mid,
+          });
+        } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+          track.thought += delta.thinking;
+          await this.notify(s.acpSessionId, {
+            sessionUpdate: 'agent_thought_chunk',
+            content: { type: 'text', text: delta.thinking },
+            messageId: mid,
+          });
+        }
+      }
+      return;
+    }
+
+    if (type === 'assistant' && isRecord(msg.message)) {
+      const inner = msg.message;
+      const mid = asString(inner.id) ?? randomUUID();
+      if (!s.streamedByMessage.has(mid)) s.streamedByMessage.set(mid, { text: '', thought: '' });
+      const track = s.streamedByMessage.get(mid) ?? { text: '', thought: '' };
+      const content = Array.isArray(inner.content) ? inner.content : [];
+      const textParts: string[] = [];
+      const thoughtParts: string[] = [];
+      const toolUses: { id: string; name: string; input: Record<string, unknown> }[] = [];
+
+      for (const block of content) {
+        if (!isRecord(block) || typeof block.type !== 'string') continue;
+        if (block.type === 'text' && typeof block.text === 'string') textParts.push(block.text);
+        else if (block.type === 'thinking' && typeof block.thinking === 'string') thoughtParts.push(block.thinking);
+        else if (block.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string') {
+          toolUses.push({ id: block.id, name: block.name, input: isRecord(block.input) ? block.input : {} });
+        }
+      }
+
+      const fullText = textParts.join('\n\n');
+      if (fullText && fullText !== track.text) {
+        const remainder = track.text && fullText.startsWith(track.text) ? fullText.slice(track.text.length) : (track.text ? '' : fullText);
+        if (remainder) {
+          await this.notify(s.acpSessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: remainder }, messageId: mid });
+        }
+        track.text = fullText;
+      }
+      const fullThought = thoughtParts.join('');
+      if (fullThought && fullThought !== track.thought) {
+        const remainder = track.thought && fullThought.startsWith(track.thought) ? fullThought.slice(track.thought.length) : (track.thought ? '' : fullThought);
+        if (remainder) {
+          await this.notify(s.acpSessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: remainder }, messageId: mid });
+        }
+        track.thought = fullThought;
+      }
+
+      for (const tu of toolUses) {
+        await this.emitToolCall(s, tu.id, tu.name, tu.input);
+      }
+      return;
+    }
+
+    if (type === 'user') {
+      const content = isRecord(msg.message) ? msg.message.content : undefined;
+      const hasToolResult = (Array.isArray(content) && content.some((b) => isRecord(b) && b.type === 'tool_result'))
+        || (isRecord(content) && content.type === 'tool_result');
+      if (hasToolResult) {
+        await this.emitToolResults(s, content, msg.tool_use_result);
+        return;
+      }
+      // Live user prompts are drawn by Tern itself; only replay history bubbles on load.
+      if (s.replaying) {
+        const text = typeof content === 'string' ? content : resultText(content);
+        if (text && !text.startsWith('<system-reminder')) {
+          await this.notify(s.acpSessionId, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text } });
+        }
+      }
+      return;
+    }
+
+    if (type === 'user_tool_result' || type === 'tool_result') {
+      await this.emitToolResults(s, msg.content ?? msg.message, msg.tool_use_result);
+      return;
+    }
+
+    if (type === 'system') {
+      if (msg.subtype === 'init') {
+        debugLog('cli.system.init', { model: msg.model, permissionMode: msg.permissionMode, apiKeySource: msg.apiKeySource });
+        const model = asString(msg.model);
+        const mode = asString(msg.permissionMode);
+        if (model) s.currentModelId = model;
+        if (mode) s.currentModeId = mode;
+        const slash = Array.isArray(msg.slash_commands) ? msg.slash_commands.filter((x): x is string => typeof x === 'string') : [];
+        const cmds = parseCommands({}, slash);
+        if (cmds.length) s.commands = s.commands.length ? s.commands : cmds;
+        await this.notify(s.acpSessionId, { sessionUpdate: 'config_option_update', configOptions: this.buildConfigOptions(s) });
+        await this.emitCommands(s);
+      } else if (msg.subtype === 'usage_update' && isRecord(msg._meta)) {
+        const used = asNumber(msg._meta['codebuddy.ai/contextUsed']);
+        if (used !== undefined) {
+          const size = this.contextSizeBySession.get(s.acpSessionId) ?? 200000;
+          void this.notify(s.acpSessionId, { sessionUpdate: 'usage_update', used: Math.min(used, size), size });
+        }
+      } else if (msg.subtype === 'task_notification' && typeof msg.tool_use_id === 'string') {
+        const status = msg.status === 'failed' || msg.status === 'stopped' ? 'failed' : 'completed';
+        await this.notify(s.acpSessionId, {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: msg.tool_use_id,
+          status,
+          content: [{ type: 'content', content: { type: 'text', text: asString(msg.summary) ?? 'Background task finished' } }],
+        });
+      }
+      return;
+    }
+
+    if (type === 'result') {
+      debugLog('cli.result', { subtype: msg.subtype, is_error: msg.is_error, errors: msg.errors, meta: msg._meta, modelUsage: msg.modelUsage });
+      this.emitUsage(s, msg);
+      const turn = s.activeTurn;
+      if (!turn) return;
+      if (turn.cancelled) turn.stopReason = 'cancelled';
+      const subtype = asString(msg.subtype);
+      if (turn.stopReason !== 'cancelled') {
+        if (subtype === 'error_max_turns') turn.stopReason = 'max_turn_requests';
+        else if (subtype && subtype !== 'success') turn.stopReason = 'refusal';
+      }
+      s.activeTurn = undefined;
+      turn.resolve({ stopReason: turn.stopReason });
+      return;
+    }
+
+    if (type === 'error') {
+      const turn = s.activeTurn;
+      if (turn) {
+        s.activeTurn = undefined;
+        turn.resolve({ stopReason: turn.cancelled ? 'cancelled' : 'refusal' });
+      }
+    }
+  }
+
+  private async emitToolResults(s: SessionState, content: unknown, toolUseResult?: unknown): Promise<void> {
+    const blocks: { id: string; content: unknown; isError: boolean }[] = [];
+    if (Array.isArray(content)) {
+      for (const b of content) {
+        if (isRecord(b) && b.type === 'tool_result' && typeof b.tool_use_id === 'string') {
+          blocks.push({ id: b.tool_use_id, content: b.content, isError: b.is_error === true });
+        }
+      }
+    } else if (isRecord(content) && content.type === 'tool_result' && typeof content.tool_use_id === 'string') {
+      blocks.push({ id: content.tool_use_id, content: content.content, isError: content.is_error === true });
+    }
+    for (const b of blocks) {
+      const tracked = s.presenter.getTool(b.id);
+      if (tracked && isPlanTool(tracked.name)) {
+        // Update presenter internal task table via buildResult side effect, then emit plan.
+        s.presenter.buildResult(b.id, b.content, b.isError, toolUseResult);
+        await this.notify(s.acpSessionId, { sessionUpdate: 'plan', entries: s.presenter.taskPlanEntries() });
+        continue;
+      }
+      const updates = s.presenter.buildResult(b.id, b.content, b.isError, toolUseResult);
+      for (const u of updates) {
+        await this.notify(s.acpSessionId, { ...u, sessionUpdate: 'tool_call_update' });
+      }
+    }
+  }
+
+  private async emitToolCall(s: SessionState, id: string, name: string, input: Record<string, unknown>): Promise<void> {
+    const built = await s.presenter.buildToolCall(id, name, input);
+    if (built.kind === 'plan') {
+      await this.notify(s.acpSessionId, { sessionUpdate: 'plan', entries: built.planEntries ?? [] });
+      return;
+    }
+    if (built.kind === 'skip' || built.toolKind === undefined || built.title === undefined) return;
+    const meta = s.presenter.toolCallMeta(id, built);
+    await this.notify(s.acpSessionId, {
+      sessionUpdate: 'tool_call',
+      toolCallId: id,
+      title: built.title,
+      name,
+      kind: built.toolKind,
+      status: 'in_progress',
+      ...(built.content ? { content: built.content } : {}),
+      ...(built.locations ? { locations: built.locations } : {}),
+      rawInput: input,
+      ...(meta ? { _meta: meta } : {}),
+    });
+  }
+
+  private emitUsage(s: SessionState, msg: Record<string, unknown>): void {
+    const u = isRecord(msg.usage) ? msg.usage : {};
+    const input = asNumber(u.input_tokens) ?? 0;
+    const cacheRead = asNumber(u.cache_read_input_tokens) ?? 0;
+    const cacheCreate = asNumber(u.cache_creation_input_tokens) ?? 0;
+    const output = asNumber(u.output_tokens) ?? 0;
+    const meta = isRecord(msg._meta) ? msg._meta : {};
+    const contextUsed = asNumber(meta['codebuddy.ai/contextUsed']);
+    const modelUsage = isRecord(msg.modelUsage) ? msg.modelUsage : undefined;
+    let sizeFromUsage: number | undefined;
+    const muCur = modelUsage && s.currentModelId ? modelUsage[s.currentModelId] : undefined;
+    if (isRecord(muCur)) {
+      sizeFromUsage = asNumber(muCur.contextWindow);
+    } else if (modelUsage) {
+      for (const v of Object.values(modelUsage)) {
+        if (isRecord(v) && asNumber(v.contextWindow)) { sizeFromUsage = asNumber(v.contextWindow); break; }
+      }
+    }
+    const used = contextUsed ?? (input + cacheRead + cacheCreate + (input === 0 ? output : 0));
+    const lastSize = this.contextSizeBySession.get(s.acpSessionId) ?? 200000;
+    const size = sizeFromUsage ?? contextWindowFor(s.currentModelId, s.models, lastSize);
+    this.contextSizeBySession.set(s.acpSessionId, size);
+    const costAmount = asNumber(msg.total_cost_usd);
+    const update: SessionUpdate = {
+      sessionUpdate: 'usage_update',
+      used: Math.min(used, size),
+      size,
+      ...(costAmount && costAmount > 0 ? { cost: { amount: costAmount, currency: 'USD' } } : {}),
+    };
+    void this.notify(s.acpSessionId, update);
+  }
+
+  private async handlePermission(s: SessionState, req: PermissionCallbackRequest): Promise<PermissionCallbackResult> {
+    const toolInput = req.input;
+    if (this.isAlwaysAllowed(s, req.toolName, toolInput)) {
+      return { allowed: true, updatedInput: toolInput };
+    }
+
+    if (req.toolName === 'AskUserQuestion') {
+      return this.handleAskUserQuestion(s, toolInput);
+    }
+
+    const built = await s.presenter.buildToolCall(req.toolUseId ?? randomUUID(), req.toolName, toolInput);
+    const toolCallUpdate = {
+      toolCallId: req.toolUseId ?? randomUUID(),
+      title: built.title ?? req.toolName,
+      ...(built.toolKind ? { kind: built.toolKind } : {}),
+      status: 'pending' as const,
+      ...(built.content ? { content: built.content } : {}),
+      ...(built.locations ? { locations: built.locations } : {}),
+      rawInput: toolInput,
+    };
+
+    const isExitPlan = req.toolName === 'ExitPlanMode';
+    const options = isExitPlan
+      ? [
+          { optionId: 'allow_once', name: 'Approve plan', kind: 'allow_once' as const },
+          { optionId: 'reject_once', name: 'Keep planning', kind: 'reject_once' as const },
+        ]
+      : [
+          { optionId: 'allow_once', name: 'Allow', kind: 'allow_once' as const },
+          { optionId: 'allow_always', name: 'Always allow', kind: 'allow_always' as const },
+          { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' as const },
+        ];
+
+    const cancelPromise = s.cancelSignal;
+    const requestPromise = this.conn.requestPermission({
+      sessionId: s.acpSessionId,
+      toolCall: toolCallUpdate,
+      options,
+    });
+    const outcome = await Promise.race([
+      requestPromise.then((r) => ({ kind: 'response' as const, r })),
+      cancelPromise.then(() => ({ kind: 'cancelled' as const })),
+    ]);
+
+    if (outcome.kind === 'cancelled' || outcome.r.outcome.outcome === 'cancelled') {
+      return { allowed: false, reason: 'Cancelled', interrupt: true };
+    }
+    const selectedId = outcome.r.outcome.optionId;
+    if (selectedId === 'allow_once' || selectedId === 'allow_always') {
+      if (selectedId === 'allow_always') this.addSessionAllowRule(s, req.toolName, req.suggestions);
+      return { allowed: true, updatedInput: toolInput };
+    }
+    return {
+      allowed: false,
+      reason: isExitPlan ? 'User chose to keep planning instead of executing the plan.' : 'Permission denied by user',
+      interrupt: false,
+    };
+  }
+
+  private isAlwaysAllowed(s: SessionState, toolName: string, input: Record<string, unknown>): boolean {
+    if (!s.alwaysAllowRules.length) return false;
+    const cmd = typeof input.command === 'string' ? input.command : undefined;
+    for (const rule of s.alwaysAllowRules) {
+      if (rule.toolName !== toolName && rule.toolName !== '*') continue;
+      if (!rule.ruleContent) return true;
+      if (cmd && rule.ruleContent.endsWith(':*') && cmd.startsWith(rule.ruleContent.slice(0, -2))) return true;
+      if (cmd && cmd === rule.ruleContent) return true;
+    }
+    return false;
+  }
+
+  private addSessionAllowRule(s: SessionState, toolName: string, suggestions: unknown[]): void {
+    let added = false;
+    for (const raw of suggestions) {
+      if (!isRecord(raw) || raw.type !== 'addRules' || !Array.isArray(raw.rules)) continue;
+      for (const r of raw.rules) {
+        if (isRecord(r) && typeof r.toolName === 'string') {
+          s.alwaysAllowRules.push({ toolName: r.toolName, ...(typeof r.ruleContent === 'string' ? { ruleContent: r.ruleContent } : {}) });
+          added = true;
+        }
+      }
+    }
+    if (!added) s.alwaysAllowRules.push({ toolName });
+  }
+
+  private async handleAskUserQuestion(s: SessionState, input: Record<string, unknown>): Promise<PermissionCallbackResult> {
+    const questions = Array.isArray(input.questions) ? input.questions.filter(isRecord) : [];
+    if (!questions.length) return { allowed: false, reason: 'No questions provided', interrupt: false };
+    const answers: Record<string, string> = {};
+
+    for (let qi = 0; qi < questions.length; qi++) {
+      const q = questions[qi];
+      const questionText = asString(q.question) ?? `Question ${qi + 1}`;
+      const opts = Array.isArray(q.options) ? q.options.filter(isRecord) : [];
+      const permOptions: PermissionOption[] = opts.map((o, idx) => {
+        const label = asString(o.label) ?? `Option ${idx + 1}`;
+        const desc = asString(o.description);
+        return { optionId: `opt_${idx}`, name: desc ? `${label} — ${desc}` : label, kind: 'allow_once' as const };
+      });
+      permOptions.push({ optionId: 'skip', name: 'Skip question', kind: 'reject_once' as const });
+
+      const res = await Promise.race([
+        this.conn.requestPermission({
+          sessionId: s.acpSessionId,
+          toolCall: { toolCallId: `${s.acpSessionId}-q${qi}-${Date.now()}`, title: questionText, status: 'pending' },
+          options: permOptions,
+        }).then((r) => ({ r })),
+        s.cancelSignal.then(() => ({ cancelled: true as const })),
+      ]);
+      if ('cancelled' in res || res.r.outcome.outcome === 'cancelled' || ('optionId' in res.r.outcome && (res.r.outcome.optionId === 'skip'))) {
+        return { allowed: false, reason: 'User declined to answer questions', interrupt: false };
+      }
+      if ('optionId' in res.r.outcome) {
+        const idx = Number(res.r.outcome.optionId.replace('opt_', ''));
+        const chosen = opts[idx];
+        answers[`q_${qi}`] = isRecord(chosen) && typeof chosen.label === 'string' ? chosen.label : '';
+      }
+    }
+    return { allowed: true, updatedInput: { ...input, answers } };
+  }
+}
+
+interface StoredSessionRow {
+  sessionId: string;
+  cwd: string;
+  updatedAt?: string;
+  title?: string | null;
+}
+
+async function listLocalCodebuddySessions(cwdFilter?: string, limit = 100): Promise<StoredSessionRow[]> {
+  const root = join(homedir(), '.codebuddy', 'projects');
+  interface Candidate { file: string; mtimeMs: number }
+  const candidates: Candidate[] = [];
+  try {
+    const projects = await readdir(root, { withFileTypes: true });
+    for (const p of projects) {
+      if (!p.isDirectory()) continue;
+      const dir = join(root, p.name);
+      try {
+        const entries = await readdir(dir, { withFileTypes: true });
+        for (const e of entries) {
+          if (!e.isFile() || !e.name.endsWith('.jsonl')) continue;
+          const file = join(dir, e.name);
+          try {
+            const st = await stat(file);
+            if (st.size > 0) candidates.push({ file, mtimeMs: st.mtimeMs });
+          } catch { /* skip unreadable */ }
+        }
+      } catch { /* skip dir */ }
+    }
+  } catch {
+    return [];
+  }
+
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const out: StoredSessionRow[] = [];
+  const seen = new Set<string>();
+
+  for (const c of candidates.slice(0, 300)) {
+    if (out.length >= limit) break;
+    try {
+      const fh = await open(c.file, 'r');
+      const buf = Buffer.alloc(24576);
+      const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+      await fh.close();
+      const text = buf.subarray(0, bytesRead).toString('utf8');
+      let sessionId: string | undefined;
+      let cwd: string | undefined;
+      let timestamp: number | undefined;
+      let title: string | undefined;
+      for (const line of text.split('\n')) {
+        if (!line.trim()) continue;
+        try {
+          const obj: unknown = JSON.parse(line);
+          if (!isRecord(obj)) continue;
+          sessionId ??= asString(obj.sessionId);
+          cwd ??= asString(obj.cwd);
+          if (timestamp === undefined && typeof obj.timestamp === 'number') timestamp = obj.timestamp;
+          if (obj.type === 'ai-title') {
+            const t = asString(obj.title) ?? asString(obj.aiTitle);
+            if (t) title = t;
+          }
+          if (!title && obj.role === 'user' && (obj.type === 'message' || obj.type === 'user')) {
+            const content = isRecord(obj.message) ? obj.message.content : obj.content;
+            const txt = (typeof content === 'string' ? content : resultText(content)).trim();
+            if (txt && !txt.startsWith('<')) title = txt.slice(0, 100);
+          }
+        } catch { /* partial trailing line */ }
+      }
+      sessionId ??= c.file.split('/').pop()?.replace(/\.jsonl$/, '');
+      if (!sessionId || seen.has(sessionId)) continue;
+      const rowCwd = cwd ?? '';
+      if (cwdFilter && rowCwd !== cwdFilter) continue;
+      seen.add(sessionId);
+      const updatedAt = new Date(timestamp ?? c.mtimeMs).toISOString();
+      out.push({ sessionId, cwd: rowCwd || (cwdFilter ?? homedir()), updatedAt, title: title ?? null });
+    } catch { /* skip corrupt file */ }
+  }
+  return out;
+}

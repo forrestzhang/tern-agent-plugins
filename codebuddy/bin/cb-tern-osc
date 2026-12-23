@@ -1,0 +1,3 @@
+#!/bin/sh
+# Write one pre-encoded terminal escape sequence (OSC 7501 etc.) to the controlling terminal.
+{ printf '%s' "$1" > /dev/tty; } 2>/dev/null

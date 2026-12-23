@@ -1,0 +1,17 @@
+{
+  "name": "codebuddy-tern",
+  "owner": {
+    "name": "CodeBuddy Tern Contributors"
+  },
+  "version": "0.1.0",
+  "description": "Native Tern integration marketplace for CodeBuddy Code",
+  "plugins": [
+    {
+      "name": "tern",
+      "source": "./",
+      "description": "Native Tern integration: rich ACP agent chat, TSP surfaces, OSC 7501 status, and pane/session tools.",
+      "version": "0.1.0",
+      "category": "开发工具"
+    }
+  ]
+}

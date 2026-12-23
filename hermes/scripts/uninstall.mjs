@@ -1,0 +1,65 @@
+#!/usr/bin/env node
+// Remove the Hermes native Tern integration installed by scripts/install.mjs.
+
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import { dirname, join } from 'node:path'
+
+import {
+  PLUGIN_ID,
+  STATE_FILE,
+  loadSettings,
+  removeAgent,
+  resolveShellFiles,
+  resolveTernBin,
+  ternConfigDir,
+  uninstallShellHook,
+  writeSettings
+} from './lib.mjs'
+
+const ternBin = resolveTernBin()
+const configDir = ternConfigDir({ ternBin })
+const settingsPath = join(configDir, 'settings.json')
+const statePath = join(configDir, STATE_FILE)
+
+let state = { previousCustomAgent: null, shellFiles: [] }
+if (fs.existsSync(statePath)) {
+  try {
+    state = { ...state, ...JSON.parse(fs.readFileSync(statePath, 'utf8')) }
+  } catch {
+    // ignore corrupt state; still remove the agent
+  }
+}
+
+if (fs.existsSync(settingsPath)) {
+  const settings = loadSettings(settingsPath)
+  writeSettings(settingsPath, removeAgent(settings, state.previousCustomAgent), { backup: false })
+  console.log(`[tern] Removed custom agent "hermes" from ${settingsPath}`)
+}
+
+if (ternBin) {
+  const unlink = spawnSync(ternBin, ['plugin', 'unlink', PLUGIN_ID], {
+    encoding: 'utf8',
+    timeout: 15_000,
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
+  if (unlink.status === 0) console.log(`[tern] Companion plugin unlinked (${PLUGIN_ID})`)
+  else {
+    const pathFile = join(configDir, 'plugins', `${PLUGIN_ID}.path`)
+    if (fs.existsSync(pathFile)) {
+      fs.rmSync(pathFile, { force: true })
+      console.log(`[tern] Removed plugin link ${pathFile}`)
+    }
+  }
+}
+
+const shellFiles = [...new Set([...resolveShellFiles(), ...(state.shellFiles ?? [])])]
+const changed = uninstallShellHook(shellFiles)
+for (const file of changed) console.log(`[shell] Removed Tern-only hermes() wrapper from ${file}`)
+
+if (fs.existsSync(statePath)) {
+  fs.rmSync(statePath, { force: true })
+  console.log('[tern] Removed install state')
+}
+
+console.log('Uninstalled Hermes for Tern. Tern settings backup is left at settings.json' + '.hermes-tern.bak')

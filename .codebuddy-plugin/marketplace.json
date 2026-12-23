@@ -1,0 +1,17 @@
+{
+  "name": "codebuddy-tern",
+  "owner": {
+    "name": "Tern Integrations Contributors"
+  },
+  "version": "0.1.0",
+  "description": "Native Tern integration plugins for coding agents (CodeBuddy first; Tern companion plugins for Hermes and more).",
+  "plugins": [
+    {
+      "name": "tern",
+      "source": "./codebuddy",
+      "description": "Native Tern integration for CodeBuddy: ACP native chat adapter, TSP views, OSC 7501 status bridge, and pane/session MCP tools.",
+      "version": "0.1.0",
+      "category": "开发工具"
+    }
+  ]
+}

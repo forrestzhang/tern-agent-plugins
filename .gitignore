@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+
+# Python (other subprojects may use Python)
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Logs & local test artifacts
+*.log
+shots/
+
+# NOTE: package `dist/` directories (codebuddy/dist, frontend/dist) are INTENTIONALLY committed
+# so GitHub marketplace / git URL plugin installs run out of the box without a local build step.
