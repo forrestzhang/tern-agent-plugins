@@ -106,6 +106,8 @@ export class CodeBuddyStreamClient {
       CODEBUDDY_CREDENTIALS_IN_MEMORY: '0',
       DISABLE_AUTOUPDATER: '1',
       CODEBUDDY_DISABLE_AUTO_MEMORY: '1',
+      // Enables session-scoped thoughtLevel overrides via `set_config` (in-memory per session, never writes global settings).
+      CBC_SESSION_CONFIG_SYNC: '1',
     };
     delete env.CLAUDE_CODE_ENTRYPOINT;
 
@@ -309,6 +311,10 @@ export class CodeBuddyStreamClient {
 
   async setConfig(config: Record<string, unknown>): Promise<Record<string, unknown>> {
     return this.controlOrThrow('set_config', { config });
+  }
+
+  async getAvailableModels(): Promise<Record<string, unknown>> {
+    return this.controlOrThrow('get_available_models');
   }
 
   private failAll(error: Error): void {

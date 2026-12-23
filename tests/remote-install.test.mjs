@@ -121,6 +121,7 @@ test('remote CodeBuddy install registers the freshly cached adapter and installs
     assert.ok(calls.some((c) => c.bin === 'codebuddy' && c.args.join(' ') === 'plugin marketplace update codebuddy-tern'));
     assert.ok(calls.some((c) => c.bin === 'codebuddy' && c.args.join(' ') === 'plugin install tern@codebuddy-tern --scope user'));
     assert.ok(calls.some((c) => c.bin === 'tern' && c.args.includes('github.com/acme/plugins/codebuddy/tern-plugin') && c.args.includes('--force')));
+    assert.ok(calls.some((c) => c.bin === 'tern' && c.args.join(' ') === 'ctl plugins run reload_config'), 'must trigger Tern reload_config after writing settings.json');
     assert.ok(fs.readFileSync(path.join(sb.home, '.zshrc'), 'utf8').includes('# >>> codebuddy-tern acp >>>'));
   } finally {
     fs.rmSync(sb.dir, { recursive: true, force: true });
@@ -154,6 +155,7 @@ test('remote CodeBuddy install fails loudly when both plugin install and update 
     const r = sb.runInstall('codebuddy', ['--from-github', 'acme/plugins']);
     assert.notEqual(r.status, 0, `must not fall back to stale cache silently:\n${r.stdout}`);
     assert.ok(!(r.stdout || '').includes('Ready!'));
+    assert.ok(!sb.readCalls().some((c) => c.args.join(' ') === 'ctl plugins run reload_config'), 'must not reload settings when settings.json was not written');
   } finally {
     fs.rmSync(sb.dir, { recursive: true, force: true });
   }

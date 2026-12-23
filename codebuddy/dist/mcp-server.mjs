@@ -21825,7 +21825,7 @@ var SurfaceManager = class {
   }
 };
 function createTernMcpServer() {
-  const server = new McpServer({ name: "codebuddy-tern", version: "0.1.1" });
+  const server = new McpServer({ name: "codebuddy-tern", version: "0.1.2" });
   const surfaces = new SurfaceManager();
   const blockParam = (def) => external_exports.string().optional().describe(`Target Tern block: numeric id, @focused, title or program name${def ? ` (default ${def})` : ""}`);
   server.registerTool("context", {

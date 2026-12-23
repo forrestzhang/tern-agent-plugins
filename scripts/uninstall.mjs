@@ -62,6 +62,7 @@ if (fs.existsSync(settingsPath)) {
   if (state.previousCustomAgent) rest.push(state.previousCustomAgent);
   settings.agents = { ...(settings.agents || {}), custom: rest };
   fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + '\n');
+  spawnSync(ternBin, ['ctl', 'plugins', 'run', 'reload_config'], { stdio: 'ignore', timeout: 8000 });
   console.log(`[tern] Removed custom agent "${target}" from ${settingsPath}`);
 }
 try { fs.unlinkSync(statePath); } catch { /* none */ }

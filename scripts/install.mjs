@@ -256,6 +256,8 @@ nextCustom.push(entry);
 settings.agents = { ...(settings.agents || {}), custom: nextCustom };
 fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + '\n');
 fs.writeFileSync(statePath, JSON.stringify(prior, null, 2) + '\n');
+// Reload running Tern settings so its in-memory model includes agents.custom (prevents Settings UI saves from clobbering it).
+run(ternBin, ['ctl', 'plugins', 'run', 'reload_config'], { quiet: true, allowFail: true });
 console.log(`[tern] Registered custom agent "${entry.id}" in ${settingsPath}`);
 
 if (shellHook) applyShellHook();

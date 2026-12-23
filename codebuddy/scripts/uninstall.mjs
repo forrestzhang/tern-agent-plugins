@@ -30,6 +30,7 @@ if (configDir) {
     if (state.previousCustomAgent) rest.push(state.previousCustomAgent);
     settings.agents = { ...(settings.agents || {}), custom: rest };
     fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + '\n');
+    run(ternBin, ['ctl', 'plugins', 'run', 'reload_config']);
     console.log(`[tern] Removed custom agent "codebuddy" from ${settingsPath}`);
   }
 

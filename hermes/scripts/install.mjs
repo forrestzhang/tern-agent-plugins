@@ -103,6 +103,7 @@ if (state.previousCustomAgent === undefined) state.previousCustomAgent = existin
 if (!Array.isArray(state.shellFiles)) state.shellFiles = []
 
 writeSettings(settingsPath, registerAgent(settings, hermesBin), { backup: true })
+run(ternBin, ['ctl', 'plugins', 'run', 'reload_config'], { quiet: true, timeout: 8000 })
 fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + '\n', 'utf8')
 console.log(`[tern] Registered custom agent "hermes" -> ${hermesBin} acp`)
 console.log(`[tern] Settings: ${settingsPath} (backup: ${settingsPath}${BACKUP_SUFFIX})`)

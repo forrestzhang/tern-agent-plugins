@@ -113,6 +113,7 @@ customAgents.push({
 settings.agents = { ...(settings.agents || {}), custom: customAgents };
 fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + '\n');
 fs.writeFileSync(statePath, JSON.stringify(priorState, null, 2) + '\n');
+run(ternBin, ['ctl', 'plugins', 'run', 'reload_config'], { quiet: true, timeout: 8000 });
 console.log(`[tern] Registered custom agent "codebuddy" in ${settingsPath}`);
 
 // Link Tern plugin

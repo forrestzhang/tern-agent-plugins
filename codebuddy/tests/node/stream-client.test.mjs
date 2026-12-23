@@ -16,11 +16,15 @@ rl.on('line', line => {
   const m = JSON.parse(line);
   if (m.type === 'control_request') {
     if (m.request.subtype === 'initialize') {
-      process.stdout.write(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { currentModelId: 'm-test', models: [{ id: 'm-test', name: 'M Test' }] } } }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { currentModelId: 'm-test', syncEnv: process.env.CBC_SESSION_CONFIG_SYNC, models: [{ id: 'm-test', name: 'M Test' }] } } }) + '\\n');
       // Trigger a can_use_tool request back to the host
       process.stdout.write(JSON.stringify({ type: 'control_request', request_id: 'perm_1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'echo hi' }, tool_use_id: 'tu_9' } }) + '\\n');
     } else if (m.request.subtype === 'interrupt') {
       process.stdout.write(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: {} } }) + '\\n');
+    } else if (m.request.subtype === 'set_config') {
+      process.stdout.write(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { updated: m.request.config } } }) + '\\n');
+    } else if (m.request.subtype === 'get_available_models') {
+      process.stdout.write(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { availableModels: [], rawModels: [{ id: 'm-test', reasoning: { supportedEfforts: ['low'] } }] } } }) + '\\n');
     }
   } else if (m.type === 'control_response' && m.response.request_id === 'perm_1') {
     process.stdout.write(JSON.stringify({ type: 'echo_permission_result', allowed: m.response.response.allowed, updatedInput: m.response.response.updatedInput }) + '\\n');
@@ -56,6 +60,11 @@ rl.on('line', line => {
     client.start();
     const init = await client.initialize(true);
     assert.equal(init.currentModelId, 'm-test');
+    assert.equal(init.syncEnv, '1', 'stream client enables per-session thoughtLevel config sync');
+    const cfg = await client.setConfig({ thoughtLevel: 'low' });
+    assert.deepEqual(cfg.updated, { thoughtLevel: 'low' });
+    const gm = await client.getAvailableModels();
+    assert.equal(gm.rawModels[0].reasoning.supportedEfforts[0], 'low');
     const permMsg = await permDone.promise;
     assert.equal(permMsg.allowed, true);
     assert.equal(permCalls.length, 1);

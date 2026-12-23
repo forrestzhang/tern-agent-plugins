@@ -34,6 +34,7 @@ if (fs.existsSync(statePath)) {
 if (fs.existsSync(settingsPath)) {
   const settings = loadSettings(settingsPath)
   writeSettings(settingsPath, removeAgent(settings, state.previousCustomAgent), { backup: false })
+  if (ternBin) spawnSync(ternBin, ['ctl', 'plugins', 'run', 'reload_config'], { encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'pipe'] })
   console.log(`[tern] Removed custom agent "hermes" from ${settingsPath}`)
 }
 

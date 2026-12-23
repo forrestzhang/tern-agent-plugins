@@ -48,12 +48,26 @@ import { CodeBuddyStreamClient, type PermissionCallbackRequest, type PermissionC
 import { isRecord, asNumber, asString } from './type-guards';
 import { ToolPresenter, isPlanTool, resultText } from './tool-mapper';
 
+const EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+
+const EFFORT_LABELS: Record<string, { name: string; description: string }> = {
+  minimal: { name: 'Minimal', description: 'Briefest reasoning' },
+  low: { name: 'Low', description: 'Light reasoning' },
+  medium: { name: 'Medium', description: 'Balanced reasoning' },
+  high: { name: 'High', description: 'Deep reasoning' },
+  xhigh: { name: 'X-High', description: 'Very deep reasoning' },
+  max: { name: 'Max', description: 'Maximum reasoning effort' },
+};
+
 interface ModelOption {
   id: string;
   name: string;
   description?: string;
   contextWindow?: number;
   effortOptions?: { value: string; name: string }[];
+  supportsReasoning?: boolean;
+  canDisableThinking?: boolean;
+  supportedEfforts?: string[];
 }
 
 interface AvailableCommandInfo {
@@ -78,6 +92,7 @@ interface SessionState {
   currentModelId?: string;
   currentModeId: string;
   effort?: string;
+  thoughtLevel: string;
   models: ModelOption[];
   commands: AvailableCommandInfo[];
   mcpServers: Record<string, unknown>;
@@ -153,18 +168,24 @@ function acpMcpServersToCodebuddy(servers: readonly McpServer[] | undefined): Re
   return out;
 }
 
-function parseModels(initResp: Record<string, unknown>, fallbackId?: string): ModelOption[] {
-  const rawModels = isRecord(initResp.models) && Array.isArray(initResp.models.availableModels)
+function parseModels(initResp: Record<string, unknown>, fallbackId?: string, rawModels?: Record<string, unknown>[]): ModelOption[] {
+  const list = isRecord(initResp.models) && Array.isArray(initResp.models.availableModels)
     ? initResp.models.availableModels
     : Array.isArray(initResp.models) ? initResp.models : [];
+  const metaById = new Map<string, Record<string, unknown>>();
+  for (const m of rawModels ?? []) {
+    const id = asString(m.id);
+    if (id) metaById.set(id, m);
+  }
   const out: ModelOption[] = [];
-  for (const raw of rawModels) {
+  for (const raw of list) {
     if (!isRecord(raw)) continue;
     const id = asString(raw.id) ?? asString(raw.value) ?? asString(raw.modelId);
     if (!id) continue;
+    const meta = metaById.get(id);
     const name = asString(raw.displayName) ?? asString(raw.name) ?? id;
-    const description = asString(raw.description);
-    let contextWindow = asNumber(raw.maxInputTokens);
+    const description = asString(raw.description) ?? (meta ? (asString(meta.description) ?? asString(meta.descriptionEn)) : undefined);
+    let contextWindow = asNumber(raw.maxInputTokens) ?? (meta ? asNumber(meta.maxInputTokens) : undefined);
     const effortOptions: { value: string; name: string }[] = [];
     if (isRecord(raw._meta)) {
       contextWindow ??= asNumber(raw._meta.maxInputTokens);
@@ -176,7 +197,35 @@ function parseModels(initResp: Record<string, unknown>, fallbackId?: string): Mo
         }
       }
     }
-    out.push({ id, name, ...(description ? { description } : {}), ...(contextWindow ? { contextWindow } : {}), ...(effortOptions.length ? { effortOptions } : {}) });
+
+    let supportedEfforts: string[] | undefined;
+    let canDisableThinking: boolean | undefined;
+    let supportsReasoning: boolean | undefined;
+    if (meta) {
+      if (typeof meta.supportsReasoning === 'boolean') supportsReasoning = meta.supportsReasoning;
+      const r = isRecord(meta.reasoning) ? meta.reasoning : undefined;
+      if (r && Array.isArray(r.supportedEfforts)) {
+        const efforts = r.supportedEfforts.filter((x): x is string => typeof x === 'string' && x in EFFORT_LABELS);
+        if (efforts.length) supportedEfforts = efforts;
+      }
+      if (meta.onlyReasoning === true) canDisableThinking = false;
+      else if (r && typeof r.canDisableThinking === 'boolean') canDisableThinking = r.canDisableThinking;
+    }
+    if (!effortOptions.length && supportedEfforts?.length) {
+      for (const v of EFFORT_ORDER) {
+        if (supportedEfforts.includes(v)) effortOptions.push({ value: v, name: EFFORT_LABELS[v].name });
+      }
+    }
+    out.push({
+      id,
+      name,
+      ...(description ? { description } : {}),
+      ...(contextWindow ? { contextWindow } : {}),
+      ...(effortOptions.length ? { effortOptions } : {}),
+      ...(supportsReasoning !== undefined ? { supportsReasoning } : {}),
+      ...(canDisableThinking !== undefined ? { canDisableThinking } : {}),
+      ...(supportedEfforts ? { supportedEfforts } : {}),
+    });
   }
   if (!out.length && fallbackId) out.push({ id: fallbackId, name: fallbackId });
   return out;
@@ -235,7 +284,7 @@ export class CodebuddyAcpAgent implements Agent {
 
     return {
       protocolVersion: PROTOCOL_VERSION,
-      agentInfo: { name: 'codebuddy-tern', title: 'CodeBuddy (Tern)', version: '0.1.1' },
+      agentInfo: { name: 'codebuddy-tern', title: 'CodeBuddy (Tern)', version: '0.1.2' },
       authMethods: [],
       agentCapabilities: {
         loadSession: true,
@@ -272,7 +321,13 @@ export class CodebuddyAcpAgent implements Agent {
           modelId: m.id,
           name: m.name,
           description: m.description,
-          ...(m.effortOptions ? { _meta: { effortOptions: m.effortOptions, ...(m.contextWindow ? { maxInputTokens: m.contextWindow } : {}) } } : {}),
+          ...((m.effortOptions || m.contextWindow || m.supportsReasoning !== undefined) ? {
+            _meta: {
+              ...(m.effortOptions ? { effortOptions: m.effortOptions } : {}),
+              ...(m.contextWindow ? { maxInputTokens: m.contextWindow } : {}),
+              ...(m.supportsReasoning !== undefined ? { supportsReasoning: m.supportsReasoning } : {}),
+            },
+          } : {}),
         })),
         ...(session.currentModelId ? { currentModelId: session.currentModelId } : {}),
       },
@@ -367,6 +422,28 @@ export class CodebuddyAcpAgent implements Agent {
     if (params.configId === 'model') {
       await s.client.setModel(value).catch(() => undefined);
       s.currentModelId = value;
+      const nextModel = s.models.find((m) => m.id === value);
+      if (nextModel && nextModel.supportsReasoning !== false) {
+        const allowed = new Set<string>([
+          ...(nextModel.canDisableThinking !== false ? ['disabled'] : []),
+          ...(nextModel.supportedEfforts?.length ? nextModel.supportedEfforts : [...EFFORT_ORDER]),
+          'enabled',
+        ]);
+        if (!allowed.has(s.thoughtLevel)) {
+          s.thoughtLevel = 'enabled';
+          await s.client.setConfig({ thoughtLevel: 'enabled' }).catch(() => undefined);
+        }
+      }
+    } else if (params.configId === 'thought_level') {
+      const res = await s.client.setConfig({ thoughtLevel: value });
+      const errMap = isRecord(res) && isRecord(res.errors) ? res.errors : undefined;
+      if (errMap && errMap.thoughtLevel !== undefined) {
+        // Keep tracked value unchanged and push fresh options so the client UI reverts.
+        const current = this.buildConfigOptions(s);
+        await this.notify(s.acpSessionId, { sessionUpdate: 'config_option_update', configOptions: current });
+        throw RequestError.invalidParams({ details: String(errMap.thoughtLevel) }, String(errMap.thoughtLevel));
+      }
+      s.thoughtLevel = value;
     } else if (params.configId === 'mode') {
       await s.client.setPermissionMode(value).catch(() => undefined);
       s.currentModeId = value;
@@ -486,6 +563,7 @@ export class CodebuddyAcpAgent implements Agent {
       client,
       presenter,
       currentModeId: mode,
+      thoughtLevel: 'enabled',
       models: [],
       commands: [],
       mcpServers,
@@ -512,7 +590,12 @@ export class CodebuddyAcpAgent implements Agent {
 
     const curModel = asString(initResp.currentModelId);
     state.currentModelId = opts.initialModel ?? curModel;
-    state.models = parseModels(initResp, state.currentModelId);
+    let rawModels: Record<string, unknown>[] | undefined;
+    try {
+      const gm = await client.getAvailableModels();
+      if (Array.isArray(gm.rawModels)) rawModels = gm.rawModels.filter(isRecord);
+    } catch { /* model metadata enrichment is optional */ }
+    state.models = parseModels(initResp, state.currentModelId, rawModels);
     state.commands = parseCommands(initResp);
 
     this.sessions.set(state.acpSessionId, state);
@@ -546,8 +629,34 @@ export class CodebuddyAcpAgent implements Agent {
         description: 'Select the model to use for this session',
         category: 'model',
         currentValue: s.currentModelId ?? s.models[0].id,
-        options: s.models.map((m) => ({ value: m.id, name: m.name, ...(m.description ? { description: m.description } : {}) })),
+        options: s.models.map((m) => ({
+          value: m.id,
+          name: m.name,
+          ...(m.description ? { description: m.description } : {}),
+          ...(m.effortOptions ? { _meta: { effortOptions: m.effortOptions, supportsReasoning: m.supportsReasoning !== false } } : {}),
+        })),
       });
+      const cur = s.models.find((m) => m.id === (s.currentModelId ?? s.models[0].id)) ?? s.models[0];
+      if (cur.supportsReasoning !== false) {
+        const levels = cur.supportedEfforts?.length
+          ? EFFORT_ORDER.filter((v) => cur.supportedEfforts!.includes(v))
+          : [...EFFORT_ORDER];
+        const choices: { value: string; name: string; description?: string }[] = [
+          ...(cur.canDisableThinking !== false ? [{ value: 'disabled', name: 'Off', description: 'Standard response without extended thinking' }] : []),
+          ...levels.map((v) => ({ value: v, name: EFFORT_LABELS[v].name, description: EFFORT_LABELS[v].description })),
+          { value: 'enabled', name: 'On (default)', description: 'Use the model default effort' },
+        ];
+        const currentValue = choices.some((c) => c.value === s.thoughtLevel) ? s.thoughtLevel : 'enabled';
+        options.push({
+          type: 'select',
+          id: 'thought_level',
+          name: 'Deep Thinking',
+          description: 'Choose reasoning effort level for this session',
+          category: 'thought_level',
+          currentValue,
+          options: choices,
+        });
+      }
     }
     return options;
   }

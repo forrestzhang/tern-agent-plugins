@@ -54,6 +54,7 @@ Examples below use **`forrestzhang/tern-agent-plugins`**, matching this reposito
 Both local and `--from-github` installers are idempotent and reversible:
 
 - Before editing `settings.json`, they copy it to `settings.json.codebuddy-tern.bak` or `settings.json.hermes-tern.bak` in Tern's settings directory.
+- After writing `settings.json`, they run Tern's `Reload settings` action (`tern ctl plugins run reload_config`, best-effort when Tern is running) so a live Tern window picks up `agents.custom` immediately **and does not overwrite it from stale in-memory settings the next time you change a preference in Settings › …**. (If you hand-edit `settings.json` yourself while Tern is running, run the palette command **Reload settings** before changing settings in the GUI.) If you change `thought_level` (thinking effort) in a CodeBuddy ACP chat—via the effort chip next to the model name or `⇧Tab`—the adapter passes it to CodeBuddy per session via `set_config` (`thoughtLevel`) with session-scoped options matching the current model.
 - They write install state (`codebuddy-tern-install.json` or `hermes-tern-install.json`) recording the previous custom agent entry (if any) and modified shell rc files, so uninstall restores your prior configuration without disturbing other agents.
 
 ---
@@ -203,7 +204,7 @@ tern plugin install github.com/forrestzhang/tern-agent-plugins/hermes/tern-plugi
 ### Checks
 
 ```sh
-tern plugin list        # Expect codebuddy 0.1.1 and/or hermes 0.2.0, window status ready ("就绪")
+tern plugin list        # Expect codebuddy 0.1.2 and/or hermes 0.2.0, window status ready ("就绪")
 codebuddy plugin list   # Expect tern@codebuddy-tern, Status: enabled (if CodeBuddy plugin installed)
 hermes acp --check      # Hermes only: Hermes ACP check OK
 ```

@@ -99,7 +99,7 @@ tern plugin install github.com/forrestzhang/tern-agent-plugins/codebuddy/tern-pl
 ### 安装后验证与启动
 
 ```sh
-tern plugin list          # 应包含 codebuddy 0.1.1，状态“就绪”
+tern plugin list          # 应包含 codebuddy 0.1.2，状态“就绪”
 codebuddy plugin list     # 应包含 tern@codebuddy-tern，Status: enabled
 ```
 
@@ -219,6 +219,8 @@ tern plugin list          # 应包含 hermes 0.2.0，状态“就绪”
    检查 Tern `settings.json` 的 `agents.custom` 数组是否包含对应 `id`（用 `cat "$(dirname "$(tern plugin dir)")/settings.json"` 查看；macOS 默认路径为 `~/Library/Application Support/Tern/settings.json`）。
 2. **恢复误改的 Tern 设置**
    安装脚本每次写 `settings.json` 前都会备份：CodeBuddy 对应 `settings.json.codebuddy-tern.bak`，Hermes 对应 `settings.json.hermes-tern.bak`。Tern 关闭时把对应 `.bak` 拷回 `settings.json` 即可完全回滚。
+   安装/卸载脚本在写入 `settings.json` 后会自动调用 Tern 的 `Reload settings`（`tern ctl plugins run reload_config`），让运行中的 Tern 立即加载新的 `agents.custom`，避免之后在 `Settings › …` 界面改任何偏好时用旧内存配置覆盖掉 `custom` 条目。若你**手工**编辑了 `settings.json` 且 Tern 正在运行，请先在命令面板运行一次 **Reload settings**，再去设置界面操作。
+   思考强度（Reasoning/thinking）：CodeBuddy 原生 ACP 聊天支持通过输入框旁的思考强度图标（点击循环）或 `⇧Tab` 切换；适配器以标准 `thought_level` 配置项（选项按当前模型 `supportedEfforts` 过滤）经 `set_config` 的 `thoughtLevel` 按会话下发给 CodeBuddy CLI，不会写入全局配置。切换模型时若原强度不被新模型支持，会自动重置为该模型的默认强度。
 3. **CodeBuddy 插件已装但 MCP 工具没出现**
    在 CodeBuddy 会话内执行 `/reload-plugins` 或重启会话；`codebuddy plugin list` 确认 `tern@codebuddy-tern` 为 `enabled`；确认缓存目录下 `dist/mcp-server.mjs` 存在。
 4. **`hermes acp --check` 失败导致 Hermes 安装中止**

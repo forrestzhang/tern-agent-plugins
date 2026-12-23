@@ -46,6 +46,21 @@ const testDir = join(root, 'tests', 'node');
 const files = readdirSync(testDir).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => join(testDir, f));
 
 await build({
+  stdin: {
+    contents: "export { CodebuddyAcpAgent } from './src/acp-agent'; export { CodeBuddyStreamClient } from './src/stream-client';",
+    resolveDir: root,
+  },
+  outfile: join(cacheDir, 'acp-agent.mjs'),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+  banner: { js: banner },
+  external: ['@stencil-hq/tern'],
+  logLevel: 'silent',
+});
+
+await build({
   entryPoints: [join(root, 'src', 'surface-host.ts')],
   outfile: join(cacheDir, 'surface-host-under-test.mjs'),
   bundle: true,
