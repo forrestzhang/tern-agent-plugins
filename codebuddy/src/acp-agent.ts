@@ -109,6 +109,12 @@ interface SessionState {
   streamedByMessage: Map<string, { text: string; thought: string }>;
   currentStreamMessageId?: string;
   terminalSupported: boolean;
+  manualCompact?: {
+    compactionId: string;
+    sawBoundary: boolean;
+    preTokens?: number;
+    hookMessage?: string;
+  };
 }
 
 export interface CodebuddyAcpOptions {
@@ -262,6 +268,8 @@ export class CodebuddyAcpAgent implements Agent {
   private opts: CodebuddyAcpOptions;
   private sessions = new Map<string, SessionState>();
   private clientTerminalOutput = false;
+  private clientCompaction = false;
+  private clientNotices = false;
   private contextSizeBySession = new Map<string, number>();
   private disposed = false;
 
@@ -283,6 +291,8 @@ export class CodebuddyAcpAgent implements Agent {
     debugLog('acp.initialize', params);
     const meta = isRecord(params.clientCapabilities?._meta) ? params.clientCapabilities?._meta : {};
     this.clientTerminalOutput = meta.terminal_output === true || meta.terminal_output_delta === true;
+    this.clientCompaction = params.clientCapabilities?.session?.compaction != null;
+    this.clientNotices = params.clientCapabilities?.session?.notices != null;
 
     return {
       protocolVersion: PROTOCOL_VERSION,
@@ -738,10 +748,23 @@ export class CodebuddyAcpAgent implements Agent {
       return { stopReason: 'end_turn' };
     }
 
-    s.client.sendUserMessage(blocks);
-    const res = await promise;
-    if (s.activeTurn === turn) s.activeTurn = undefined;
-    return res;
+    const promptText = blocks
+      .filter((b) => b.type === 'text' && typeof b.text === 'string')
+      .map((b) => String(b.text))
+      .join('\n')
+      .trim();
+    s.manualCompact = /^\/compact(?:\s|$)/.test(promptText)
+      ? { compactionId: randomUUID(), sawBoundary: false }
+      : undefined;
+
+    try {
+      s.client.sendUserMessage(blocks);
+      const res = await promise;
+      if (s.activeTurn === turn) s.activeTurn = undefined;
+      return res;
+    } finally {
+      s.manualCompact = undefined;
+    }
   }
 
   private async handleMessage(s: SessionState, msg: Record<string, unknown>): Promise<void> {
@@ -749,6 +772,7 @@ export class CodebuddyAcpAgent implements Agent {
     const type = msg.type;
 
     if (type === 'stream_event' && isRecord(msg.event)) {
+      if (s.manualCompact) return;
       const ev = msg.event;
       if (ev.type === 'message_start') {
         const inner = isRecord(ev.message) ? ev.message : undefined;
@@ -783,6 +807,7 @@ export class CodebuddyAcpAgent implements Agent {
     }
 
     if (type === 'assistant' && isRecord(msg.message)) {
+      if (s.manualCompact) return;
       const inner = msg.message;
       const mid = asString(inner.id) ?? randomUUID();
       if (!s.streamedByMessage.has(mid)) s.streamedByMessage.set(mid, { text: '', thought: '' });
@@ -852,8 +877,8 @@ export class CodebuddyAcpAgent implements Agent {
         debugLog('cli.system.init', { model: msg.model, permissionMode: msg.permissionMode, apiKeySource: msg.apiKeySource });
         const model = asString(msg.model);
         const mode = asString(msg.permissionMode);
-        if (model) s.currentModelId = model;
-        if (mode) s.currentModeId = mode;
+        if (model && model !== 'unknown') s.currentModelId = model;
+        if (mode && DEFAULT_MODES.availableModes.some((m) => m.id === mode)) s.currentModeId = mode;
         const slash = Array.isArray(msg.slash_commands) ? msg.slash_commands.filter((x): x is string => typeof x === 'string') : [];
         const cmds = parseCommands({}, slash);
         if (cmds.length) s.commands = s.commands.length ? s.commands : cmds;
@@ -873,13 +898,19 @@ export class CodebuddyAcpAgent implements Agent {
           status,
           content: [{ type: 'content', content: { type: 'text', text: asString(msg.summary) ?? 'Background task finished' } }],
         });
+      } else if (msg.subtype === 'compact_boundary') {
+        await this.handleCompactBoundary(s, msg);
+      } else if (msg.subtype === 'hook_response' && s.manualCompact && msg.hook_event === 'PreCompact') {
+        const text = asString(msg.stdout) ?? asString(msg.output);
+        if (text?.trim()) s.manualCompact.hookMessage = text.trim();
       }
       return;
     }
 
     if (type === 'result') {
       debugLog('cli.result', { subtype: msg.subtype, is_error: msg.is_error, errors: msg.errors, meta: msg._meta, modelUsage: msg.modelUsage });
-      this.emitUsage(s, msg);
+      const manual = s.manualCompact;
+      if (!manual) this.emitUsage(s, msg);
       const turn = s.activeTurn;
       if (!turn) return;
       if (turn.cancelled) turn.stopReason = 'cancelled';
@@ -888,6 +919,7 @@ export class CodebuddyAcpAgent implements Agent {
         if (subtype === 'error_max_turns') turn.stopReason = 'max_turn_requests';
         else if (subtype && subtype !== 'success') turn.stopReason = 'refusal';
       }
+      if (manual && !turn.cancelled) await this.emitManualCompactOutcome(s, msg, manual);
       s.activeTurn = undefined;
       turn.resolve({ stopReason: turn.stopReason });
       return;
@@ -900,6 +932,77 @@ export class CodebuddyAcpAgent implements Agent {
         turn.resolve({ stopReason: turn.cancelled ? 'cancelled' : 'refusal' });
       }
     }
+  }
+
+  private formatCompactSummary(trigger: string, preTokens: number | undefined): string {
+    const label = trigger === 'auto' ? 'Auto compact' : trigger === 'manual' ? 'Manual compact' : 'Context compacted';
+    return preTokens !== undefined
+      ? `${label} · ${preTokens.toLocaleString('en-US')} tokens before compaction`
+      : label;
+  }
+
+  private async handleCompactBoundary(s: SessionState, msg: Record<string, unknown>): Promise<void> {
+    const meta = isRecord(msg.compact_metadata) ? msg.compact_metadata : {};
+    const trigger = asString(meta.trigger) ?? 'manual';
+    const preTokens = asNumber(meta.pre_tokens);
+    const boundaryId = asString(msg.uuid);
+    if (s.manualCompact) {
+      s.manualCompact.sawBoundary = true;
+      if (boundaryId) s.manualCompact.compactionId = boundaryId;
+      if (preTokens !== undefined) s.manualCompact.preTokens = preTokens;
+      return;
+    }
+    if (this.clientCompaction) {
+      await this.notify(s.acpSessionId, {
+        sessionUpdate: 'compaction_update',
+        compactionId: boundaryId ?? randomUUID(),
+        status: 'completed',
+        summary: [{ type: 'text', text: this.formatCompactSummary(trigger, preTokens) }],
+      });
+    }
+  }
+
+  private async emitCompactFallback(
+    s: SessionState,
+    severity: 'info' | 'warning' | 'error',
+    title: string,
+    description: string,
+  ): Promise<void> {
+    if (this.clientNotices) {
+      await this.notify(s.acpSessionId, { sessionUpdate: 'notice', severity, title, description });
+    } else {
+      await this.notify(s.acpSessionId, {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: `${title}\n${description}` },
+      });
+    }
+  }
+
+  private async emitManualCompactOutcome(
+    s: SessionState,
+    msg: Record<string, unknown>,
+    manual: NonNullable<SessionState['manualCompact']>,
+  ): Promise<void> {
+    const summaryText = this.formatCompactSummary('manual', manual.preTokens);
+    if (manual.sawBoundary) {
+      if (this.clientCompaction) {
+        await this.notify(s.acpSessionId, {
+          sessionUpdate: 'compaction_update',
+          compactionId: manual.compactionId,
+          status: 'completed',
+          summary: [{ type: 'text', text: summaryText }],
+        });
+      } else {
+        await this.emitCompactFallback(s, 'info', 'Context compacted', summaryText);
+      }
+      return;
+    }
+    const errors = Array.isArray(msg.errors) ? msg.errors.filter((e): e is string => typeof e === 'string' && Boolean(e.trim())) : [];
+    const isError = msg.is_error === true || (asString(msg.subtype) !== undefined && asString(msg.subtype) !== 'success');
+    const reason = errors.length
+      ? errors.join('\n')
+      : (asString(msg.result)?.trim() || manual.hookMessage || 'Compaction did not run (session may be busy or history unchanged).');
+    await this.emitCompactFallback(s, isError ? 'error' : 'warning', 'Compaction not completed', reason);
   }
 
   private async emitToolResults(s: SessionState, content: unknown, toolUseResult?: unknown): Promise<void> {

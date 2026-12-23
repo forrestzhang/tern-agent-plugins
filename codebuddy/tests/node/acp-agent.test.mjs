@@ -27,6 +27,7 @@ function installStubs(t, behavior = {}) {
     setConfig: proto.setConfig,
     setModel: proto.setModel,
     setPermissionMode: proto.setPermissionMode,
+    sendUserMessage: proto.sendUserMessage,
   };
   proto.start = function () {};
   proto.close = function () {};
@@ -137,4 +138,136 @@ test('switching models filters thought_level options and reconciles unsupported 
   res = await agent.setSessionConfigOption({ sessionId: session.sessionId, configId: 'model', value: 'no-think' });
   assert.equal(thoughtOpt(res.configOptions), undefined);
   agent.dispose();
+});
+
+function installPromptScript(t, onSend) {
+  installStubs(t);
+  CodeBuddyStreamClient.prototype.sendUserMessage = function (content) {
+    queueMicrotask(() => onSend(this.opts.onMessage, content));
+  };
+}
+
+const flush = () => new Promise((r) => setTimeout(r, 20));
+
+test('/compact keeps current model, emits native compaction_update divider and skips zero usage', async (t) => {
+  installPromptScript(t, async (onMessage) => {
+    onMessage({ type: 'system', subtype: 'init', model: 'unknown', permissionMode: 'default', slash_commands: [] });
+    onMessage({ type: 'assistant', message: { id: 'm-old', role: 'assistant', content: [{ type: 'text', text: 'OLD REPLAY' }] } });
+    onMessage({ type: 'system', subtype: 'compact_boundary', uuid: 'cmp-1', compact_metadata: { trigger: 'manual', pre_tokens: 314263 } });
+    onMessage({ type: 'result', subtype: 'success', is_error: false, result: '', usage: { input_tokens: 0, output_tokens: 0 } });
+  });
+  const { agent, updates } = makeAgent();
+  await agent.initialize({
+    protocolVersion: 1,
+    clientCapabilities: { session: { compaction: {}, notices: {} } },
+  });
+  const s = await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+  updates.length = 0;
+
+  const res = await agent.prompt({ sessionId: s.sessionId, prompt: [{ type: 'text', text: '/compact' }] });
+  await flush();
+  agent.dispose();
+
+  assert.equal(res.stopReason, 'end_turn');
+  const modelOpts = updates
+    .filter((u) => u.update.sessionUpdate === 'config_option_update')
+    .map((u) => u.update.configOptions.find((o) => o.id === 'model')?.currentValue)
+    .filter(Boolean);
+  assert.ok(modelOpts.every((m) => m === 'kimi-test'), `model must stay kimi-test, got ${JSON.stringify(modelOpts)}`);
+
+  const compactions = updates.filter((u) => u.update.sessionUpdate === 'compaction_update');
+  assert.equal(compactions.length, 1);
+  assert.equal(compactions[0].update.compactionId, 'cmp-1');
+  assert.equal(compactions[0].update.status, 'completed');
+  assert.match(compactions[0].update.summary[0].text, /314,263/);
+
+  assert.ok(!updates.some((u) => u.update.sessionUpdate === 'usage_update'), 'must not push zero usage_update');
+  assert.ok(!updates.some((u) => u.update.sessionUpdate === 'agent_message_chunk'), 'must not emit replayed assistant text');
+});
+
+test('/compact falls back to notice or text when client lacks compaction capability', async (t) => {
+  const runCase = async (caps) => {
+    installPromptScript(t, async (onMessage) => {
+      onMessage({ type: 'system', subtype: 'init', model: 'unknown', permissionMode: 'default' });
+      onMessage({ type: 'system', subtype: 'compact_boundary', uuid: 'cmp-2', compact_metadata: { trigger: 'manual', pre_tokens: 1200 } });
+      onMessage({ type: 'result', subtype: 'success', is_error: false, result: '', usage: { input_tokens: 0 } });
+    });
+    const { agent, updates } = makeAgent();
+    await agent.initialize({ protocolVersion: 1, clientCapabilities: caps });
+    const s = await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+    updates.length = 0;
+    await agent.prompt({ sessionId: s.sessionId, prompt: [{ type: 'text', text: '/compact keep plan' }] });
+    await flush();
+    agent.dispose();
+    return updates.map((u) => u.update);
+  };
+
+  const withNotice = await runCase({ session: { notices: {} } });
+  assert.ok(withNotice.some((u) => u.sessionUpdate === 'notice' && u.title === 'Context compacted' && u.severity === 'info'));
+  assert.ok(!withNotice.some((u) => u.sessionUpdate === 'compaction_update'));
+  assert.ok(!withNotice.some((u) => u.sessionUpdate === 'usage_update'));
+
+  const plain = await runCase({});
+  assert.ok(plain.some((u) => u.sessionUpdate === 'agent_message_chunk' && u.content.text.includes('Context compacted')));
+  assert.ok(!plain.some((u) => u.sessionUpdate === 'usage_update'));
+});
+
+test('/compact vetoed by PreCompact hook surfaces reason and next prompt works normally', async (t) => {
+  installPromptScript(t, async (onMessage, content) => {
+    const text = Array.isArray(content) ? content.map((b) => b.text).join('') : String(content);
+    if (text.startsWith('/compact')) {
+      onMessage({ type: 'system', subtype: 'hook_response', hook_event: 'PreCompact', hook_name: 'PreCompact', stdout: '压缩已被 PreCompact hook 阻止：custom veto' });
+      onMessage({ type: 'result', subtype: 'success', is_error: false, result: '', usage: { input_tokens: 0 } });
+    } else {
+      onMessage({ type: 'assistant', message: { id: 'm-next', role: 'assistant', content: [{ type: 'text', text: 'hello' }] } });
+      onMessage({ type: 'result', subtype: 'success', is_error: false, result: 'hello', usage: { input_tokens: 512, output_tokens: 4 } });
+    }
+  });
+  const { agent, updates } = makeAgent();
+  await agent.initialize({
+    protocolVersion: 1,
+    clientCapabilities: { session: { compaction: {}, notices: {} } },
+  });
+  const s = await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+  updates.length = 0;
+
+  await agent.prompt({ sessionId: s.sessionId, prompt: [{ type: 'text', text: '/compact' }] });
+  await flush();
+
+  const warn = updates.find((u) => u.update.sessionUpdate === 'notice' && u.update.title === 'Compaction not completed');
+  assert.ok(warn, 'expected compaction warning notice');
+  assert.equal(warn.update.severity, 'warning');
+  assert.match(warn.update.description, /custom veto/);
+  assert.ok(!updates.some((u) => u.update.sessionUpdate === 'compaction_update'));
+
+  updates.length = 0;
+  await agent.prompt({ sessionId: s.sessionId, prompt: [{ type: 'text', text: 'hi' }] });
+  await flush();
+  agent.dispose();
+
+  assert.ok(updates.some((u) => u.update.sessionUpdate === 'agent_message_chunk' && u.update.content.text === 'hello'));
+  assert.ok(updates.some((u) => u.update.sessionUpdate === 'usage_update' && u.update.used === 512));
+});
+
+test('auto compact boundary in a normal turn emits divider without swallowing model output', async (t) => {
+  installPromptScript(t, async (onMessage) => {
+    onMessage({ type: 'system', subtype: 'compact_boundary', uuid: 'cmp-auto-1', compact_metadata: { trigger: 'auto', pre_tokens: 880000 } });
+    onMessage({ type: 'assistant', message: { id: 'm-auto', role: 'assistant', content: [{ type: 'text', text: 'continuing' }] } });
+    onMessage({ type: 'result', subtype: 'success', is_error: false, result: 'continuing', usage: { input_tokens: 2000, output_tokens: 10 } });
+  });
+  const { agent, updates } = makeAgent();
+  await agent.initialize({
+    protocolVersion: 1,
+    clientCapabilities: { session: { compaction: {} } },
+  });
+  const s = await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+  updates.length = 0;
+
+  await agent.prompt({ sessionId: s.sessionId, prompt: [{ type: 'text', text: 'continue work' }] });
+  await flush();
+  agent.dispose();
+
+  assert.ok(updates.some((u) => u.update.sessionUpdate === 'compaction_update' && u.update.compactionId === 'cmp-auto-1'));
+  assert.ok(updates.some((u) => u.update.sessionUpdate === 'agent_message_chunk' && u.update.content.text === 'continuing'));
+  assert.ok(updates.some((u) => u.update.sessionUpdate === 'usage_update' && u.update.used === 2000));
 });

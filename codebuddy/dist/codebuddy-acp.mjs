@@ -15472,7 +15472,7 @@ import { existsSync as existsSync2, readFileSync, realpathSync as realpathSync2 
 import { dirname as dirname2, resolve as resolve2 } from "node:path";
 
 // package.json
-var version2 = "0.1.4";
+var version2 = "0.1.5";
 
 // src/version.ts
 function deriveCodebuddyVersion(rawVersion) {
@@ -16137,6 +16137,8 @@ var CodebuddyAcpAgent = class {
   opts;
   sessions = /* @__PURE__ */ new Map();
   clientTerminalOutput = false;
+  clientCompaction = false;
+  clientNotices = false;
   contextSizeBySession = /* @__PURE__ */ new Map();
   disposed = false;
   constructor(conn, opts = {}) {
@@ -16155,6 +16157,8 @@ var CodebuddyAcpAgent = class {
     debugLog("acp.initialize", params);
     const meta = isRecord2(params.clientCapabilities?._meta) ? params.clientCapabilities?._meta : {};
     this.clientTerminalOutput = meta.terminal_output === true || meta.terminal_output_delta === true;
+    this.clientCompaction = params.clientCapabilities?.session?.compaction != null;
+    this.clientNotices = params.clientCapabilities?.session?.notices != null;
     return {
       protocolVersion: PROTOCOL_VERSION,
       agentInfo: { name: "codebuddy-tern", title: "CodeBuddy (Tern)", version: getCodebuddyDisplayVersion(this.opts.cliLaunch) },
@@ -16573,15 +16577,22 @@ ${b.resource.text}
       s.activeTurn = void 0;
       return { stopReason: "end_turn" };
     }
-    s.client.sendUserMessage(blocks);
-    const res = await promise2;
-    if (s.activeTurn === turn) s.activeTurn = void 0;
-    return res;
+    const promptText = blocks.filter((b) => b.type === "text" && typeof b.text === "string").map((b) => String(b.text)).join("\n").trim();
+    s.manualCompact = /^\/compact(?:\s|$)/.test(promptText) ? { compactionId: randomUUID(), sawBoundary: false } : void 0;
+    try {
+      s.client.sendUserMessage(blocks);
+      const res = await promise2;
+      if (s.activeTurn === turn) s.activeTurn = void 0;
+      return res;
+    } finally {
+      s.manualCompact = void 0;
+    }
   }
   async handleMessage(s, msg) {
     if (s.disposed) return;
     const type = msg.type;
     if (type === "stream_event" && isRecord2(msg.event)) {
+      if (s.manualCompact) return;
       const ev = msg.event;
       if (ev.type === "message_start") {
         const inner = isRecord2(ev.message) ? ev.message : void 0;
@@ -16615,6 +16626,7 @@ ${b.resource.text}
       return;
     }
     if (type === "assistant" && isRecord2(msg.message)) {
+      if (s.manualCompact) return;
       const inner = msg.message;
       const mid = asString(inner.id) ?? randomUUID();
       if (!s.streamedByMessage.has(mid)) s.streamedByMessage.set(mid, { text: "", thought: "" });
@@ -16676,8 +16688,8 @@ ${b.resource.text}
         debugLog("cli.system.init", { model: msg.model, permissionMode: msg.permissionMode, apiKeySource: msg.apiKeySource });
         const model = asString(msg.model);
         const mode = asString(msg.permissionMode);
-        if (model) s.currentModelId = model;
-        if (mode) s.currentModeId = mode;
+        if (model && model !== "unknown") s.currentModelId = model;
+        if (mode && DEFAULT_MODES.availableModes.some((m) => m.id === mode)) s.currentModeId = mode;
         const slash = Array.isArray(msg.slash_commands) ? msg.slash_commands.filter((x) => typeof x === "string") : [];
         const cmds = parseCommands({}, slash);
         if (cmds.length) s.commands = s.commands.length ? s.commands : cmds;
@@ -16697,12 +16709,18 @@ ${b.resource.text}
           status,
           content: [{ type: "content", content: { type: "text", text: asString(msg.summary) ?? "Background task finished" } }]
         });
+      } else if (msg.subtype === "compact_boundary") {
+        await this.handleCompactBoundary(s, msg);
+      } else if (msg.subtype === "hook_response" && s.manualCompact && msg.hook_event === "PreCompact") {
+        const text = asString(msg.stdout) ?? asString(msg.output);
+        if (text?.trim()) s.manualCompact.hookMessage = text.trim();
       }
       return;
     }
     if (type === "result") {
       debugLog("cli.result", { subtype: msg.subtype, is_error: msg.is_error, errors: msg.errors, meta: msg._meta, modelUsage: msg.modelUsage });
-      this.emitUsage(s, msg);
+      const manual = s.manualCompact;
+      if (!manual) this.emitUsage(s, msg);
       const turn = s.activeTurn;
       if (!turn) return;
       if (turn.cancelled) turn.stopReason = "cancelled";
@@ -16711,6 +16729,7 @@ ${b.resource.text}
         if (subtype === "error_max_turns") turn.stopReason = "max_turn_requests";
         else if (subtype && subtype !== "success") turn.stopReason = "refusal";
       }
+      if (manual && !turn.cancelled) await this.emitManualCompactOutcome(s, msg, manual);
       s.activeTurn = void 0;
       turn.resolve({ stopReason: turn.stopReason });
       return;
@@ -16722,6 +16741,61 @@ ${b.resource.text}
         turn.resolve({ stopReason: turn.cancelled ? "cancelled" : "refusal" });
       }
     }
+  }
+  formatCompactSummary(trigger, preTokens) {
+    const label = trigger === "auto" ? "Auto compact" : trigger === "manual" ? "Manual compact" : "Context compacted";
+    return preTokens !== void 0 ? `${label} \xB7 ${preTokens.toLocaleString("en-US")} tokens before compaction` : label;
+  }
+  async handleCompactBoundary(s, msg) {
+    const meta = isRecord2(msg.compact_metadata) ? msg.compact_metadata : {};
+    const trigger = asString(meta.trigger) ?? "manual";
+    const preTokens = asNumber(meta.pre_tokens);
+    const boundaryId = asString(msg.uuid);
+    if (s.manualCompact) {
+      s.manualCompact.sawBoundary = true;
+      if (boundaryId) s.manualCompact.compactionId = boundaryId;
+      if (preTokens !== void 0) s.manualCompact.preTokens = preTokens;
+      return;
+    }
+    if (this.clientCompaction) {
+      await this.notify(s.acpSessionId, {
+        sessionUpdate: "compaction_update",
+        compactionId: boundaryId ?? randomUUID(),
+        status: "completed",
+        summary: [{ type: "text", text: this.formatCompactSummary(trigger, preTokens) }]
+      });
+    }
+  }
+  async emitCompactFallback(s, severity, title, description) {
+    if (this.clientNotices) {
+      await this.notify(s.acpSessionId, { sessionUpdate: "notice", severity, title, description });
+    } else {
+      await this.notify(s.acpSessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: `${title}
+${description}` }
+      });
+    }
+  }
+  async emitManualCompactOutcome(s, msg, manual) {
+    const summaryText = this.formatCompactSummary("manual", manual.preTokens);
+    if (manual.sawBoundary) {
+      if (this.clientCompaction) {
+        await this.notify(s.acpSessionId, {
+          sessionUpdate: "compaction_update",
+          compactionId: manual.compactionId,
+          status: "completed",
+          summary: [{ type: "text", text: summaryText }]
+        });
+      } else {
+        await this.emitCompactFallback(s, "info", "Context compacted", summaryText);
+      }
+      return;
+    }
+    const errors = Array.isArray(msg.errors) ? msg.errors.filter((e) => typeof e === "string" && Boolean(e.trim())) : [];
+    const isError = msg.is_error === true || asString(msg.subtype) !== void 0 && asString(msg.subtype) !== "success";
+    const reason = errors.length ? errors.join("\n") : asString(msg.result)?.trim() || manual.hookMessage || "Compaction did not run (session may be busy or history unchanged).";
+    await this.emitCompactFallback(s, isError ? "error" : "warning", "Compaction not completed", reason);
   }
   async emitToolResults(s, content, toolUseResult) {
     const blocks = [];
