@@ -45,7 +45,7 @@ local function open_chat_tab(cx: WindowCx, extra: { string }?): number?
 	local ok, res = pcall(function()
 		return cx.layout:new_tab({ cwd = cwd, command = acp_command(extra) })
 	end)
-	if not ok then
+	if not ok or res == nil then
 		cx:toast("error", "Hermes", "Could not open agent chat: " .. tostring(res))
 		return nil
 	end
@@ -61,19 +61,24 @@ local function open_chat_split(cx: WindowCx, extra: { string }?): number?
 	local ok, res = pcall(function()
 		return cx.layout:split(target, "right", { cwd = cwd, command = acp_command(extra) })
 	end)
-	if not ok then
+	if not ok or res == nil then
 		cx:toast("error", "Hermes", "Could not split chat: " .. tostring(res))
 		return nil
 	end
 	return res
 end
 
-local function open_tui_tab(cx: WindowCx)
+local function open_tui_tab(cx: WindowCx): number?
 	local cwd = focused_cwd(cx)
 	local cmd = tern_cli() .. " plain hermes chat"
-	pcall(function()
-		cx.layout:new_tab({ cwd = cwd, command = cmd })
+	local ok, res = pcall(function()
+		return cx.layout:new_tab({ cwd = cwd, command = cmd })
 	end)
+	if not ok or res == nil then
+		cx:toast("error", "Hermes", "Could not open terminal UI: " .. tostring(res))
+		return nil
+	end
+	return res
 end
 
 local function open_from_prompt(cx: WindowCx, fresh: WindowCx?, text: string?, how: "tab" | "split")
@@ -83,20 +88,10 @@ local function open_from_prompt(cx: WindowCx, fresh: WindowCx?, text: string?, h
 	local context = fresh or cx
 	local extra = { "--prompt", text }
 	if how == "split" then
-		local target = context.session:focused()
-		local cwd = focused_cwd(context)
-		if target then
-			local ok, res = pcall(function()
-				return context.layout:split(target, "right", { cwd = cwd, command = acp_command(extra) })
-			end)
-			if ok then
-				return
-			end
-			context:toast("error", "Hermes", "Could not split chat: " .. tostring(res))
-			return
-		end
+		open_chat_split(context, extra)
+	else
+		open_chat_tab(context, extra)
 	end
-	open_chat_tab(context, extra)
 end
 
 local function prompt_and_open(cx: WindowCx, how: "tab" | "split")

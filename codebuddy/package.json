@@ -10,11 +10,12 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build && npm run test:unit && npm run test:mod && npm run test:mcp && npm run test:tern",
+    "test": "npm run build && npm run test:unit && npm run test:mod && npm run test:mcp && npm run test:tern && npm run test:window",
     "test:unit": "node scripts/run-node-tests.mjs",
     "test:mod": "node scripts/run-mod-tests.mjs",
     "test:mcp": "node scripts/test-mcp.mjs",
     "test:tern": "node scripts/test-tern-plugin.mjs",
+    "test:window": "node ../scripts/test-window-plugins.mjs --agent codebuddy",
     "validate": "codebuddy plugin validate .",
     "setup": "node scripts/install.mjs",
     "uninstall": "node scripts/uninstall.mjs"

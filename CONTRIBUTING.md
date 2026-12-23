@@ -22,6 +22,11 @@
    - CodeBuddy：`codebuddy --plugin-dir "$PWD/codebuddy"`，或安装后在会话内 `/reload-plugins`。
    - Tern 伴侣插件：用 `tern plugin link <目录>` 链接，改完执行 `tern plugin reload <id>`。
 5. 开发 `hermes` 子包：见 `hermes/README.md`，提交前跑 `node --test hermes/tests/*.test.mjs`。
+6. 修改任意 `*/tern-plugin/window.luau` 后跑窗口行为测试：
+   ```sh
+   node scripts/test-window-plugins.mjs          # 单元测试（优先用 PATH 上的 luau，否则自动用本机 Tern 内嵌 Luau VM）
+   node scripts/test-window-plugins.mjs --e2e    # 额外用桩 ACP 在无头 Tern 里端到端验证 ask / ask_split 的分屏与开标签行为
+   ```
 
 ## 提交约定
 

@@ -30,7 +30,7 @@ local function open_chat_tab(cx: WindowCx, extra: { string }?): number?
 	local ok, res = pcall(function()
 		return cx.layout:new_tab({ cwd = cwd, command = acp_command(extra) })
 	end)
-	if not ok then
+	if not ok or res == nil then
 		cx:toast("error", "CodeBuddy", "Could not open agent chat: " .. tostring(res))
 		return nil
 	end
@@ -46,40 +46,42 @@ local function open_chat_split(cx: WindowCx, extra: { string }?): number?
 	local ok, res = pcall(function()
 		return cx.layout:split(target, "right", { cwd = cwd, command = acp_command(extra) })
 	end)
-	if not ok then
+	if not ok or res == nil then
 		cx:toast("error", "CodeBuddy", "Could not split chat: " .. tostring(res))
 		return nil
 	end
 	return res
 end
 
-local function open_tui_tab(cx: WindowCx)
+local function open_tui_tab(cx: WindowCx): number?
 	local cwd = focused_cwd(cx)
 	local cmd = shq(tern.getenv("TERN_EXE") or "tern") .. " plain codebuddy"
-	pcall(function()
-		cx.layout:new_tab({ cwd = cwd, command = cmd })
+	local ok, res = pcall(function()
+		return cx.layout:new_tab({ cwd = cwd, command = cmd })
 	end)
+	if not ok or res == nil then
+		cx:toast("error", "CodeBuddy", "Could not open terminal UI: " .. tostring(res))
+		return nil
+	end
+	return res
+end
+
+local function open_from_prompt(cx: WindowCx, fresh: WindowCx?, text: string?, how: "tab" | "split")
+	if not text or text == "" then
+		return
+	end
+	local context = fresh or cx
+	local extra = { "--prompt", text }
+	if how == "split" then
+		open_chat_split(context, extra)
+	else
+		open_chat_tab(context, extra)
+	end
 end
 
 local function prompt_and_open(cx: WindowCx, how: "tab" | "split")
-	local cwd = focused_cwd(cx)
 	cx:prompt({ placeholder = "Ask CodeBuddy…", icon = "sparkle" }):next(function(text: string?, _err, fresh: WindowCx?)
-		if not text or text == "" or not fresh then
-			return
-		end
-		local extra = { "--prompt", text }
-		if how == "split" then
-			local target = fresh.session:focused()
-			if target then
-				pcall(function()
-					fresh.layout:split(target, "right", { cwd = cwd, command = acp_command(extra) })
-					return
-				end)
-			end
-			fresh.layout:new_tab({ cwd = cwd, command = acp_command(extra) })
-		else
-			fresh.layout:new_tab({ cwd = cwd, command = acp_command(extra) })
-		end
+		open_from_prompt(cx, fresh, text, how)
 	end)
 end
 

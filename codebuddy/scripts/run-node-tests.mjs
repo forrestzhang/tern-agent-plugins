@@ -45,6 +45,18 @@ await build({
 const testDir = join(root, 'tests', 'node');
 const files = readdirSync(testDir).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => join(testDir, f));
 
+await build({
+  entryPoints: [join(root, 'src', 'surface-host.ts')],
+  outfile: join(cacheDir, 'surface-host-under-test.mjs'),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node20',
+  banner: { js: banner },
+  alias: { '@stencil-hq/tern': join(root, 'tests', 'node', 'fixtures', 'tern-surface-stub.mjs') },
+  logLevel: 'silent',
+});
+
 const { promise, resolve: done } = Promise.withResolvers();
 const child = spawn(process.execPath, ['--test', '--test-force-exit', ...files], {
   cwd: root,

@@ -53,3 +53,22 @@ test('summarizePrompt takes first non-empty line and truncates', () => {
   assert.equal(summarizePrompt('\n\n  Fix parser tests  \nsecond'), 'Fix parser tests');
   assert.equal(summarizePrompt(''), 'Working');
 });
+
+test('OSC 7501 id accepts up to 8 hierarchy segments and drops deeper ids per protocol limit', () => {
+  const okId = 'root/one/two/three/four/five/six/deep8';
+  assert.equal(parseOsc(encodeOsc7501({ state: 'working', id: okId })).pairs.id, okId);
+
+  const deepId = 'root/one/two/three/four/five/six/deep7/deep9';
+  assert.equal(parseOsc(encodeOsc7501({ state: 'working', id: deepId })).pairs.id, undefined, '9-segment id exceeds 8-level protocol cap and must be omitted');
+
+  const longSegment = `${'a'.repeat(33)}/child`;
+  assert.equal(parseOsc(encodeOsc7501({ state: 'idle', id: longSegment })).pairs.id, undefined, 'segment >32 chars must be omitted');
+
+  const over128 = `${'a'.repeat(30)}/${'b'.repeat(30)}/${'c'.repeat(30)}/${'d'.repeat(30)}/${'e'.repeat(20)}`;
+  assert.ok(over128.length > 128);
+  assert.equal(parseOsc(encodeOsc7501({ state: 'idle', id: over128 })).pairs.id, undefined, 'id >128 bytes must be omitted');
+
+  const exact128 = `${'a'.repeat(31)}/${'b'.repeat(31)}/${'c'.repeat(31)}/${'d'.repeat(32)}`;
+  assert.equal(exact128.length, 128);
+  assert.equal(parseOsc(encodeOsc7501({ state: 'idle', id: exact128 })).pairs.id, exact128, 'boundary 128-byte 4-segment id is valid');
+});

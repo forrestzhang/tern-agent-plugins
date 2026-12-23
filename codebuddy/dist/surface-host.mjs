@@ -7374,7 +7374,7 @@ async function main() {
     if (shuttingDown) return;
     shuttingDown = true;
     try {
-      surface?.close({ keep });
+      await surface?.close({ keep });
     } catch {
     }
     try {

@@ -32,7 +32,7 @@ async function main(): Promise<void> {
   const shutdown = async (keep = true): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
-    try { surface?.close({ keep }); } catch { /* ignore */ }
+    try { await surface?.close({ keep }); } catch { /* ignore */ }
     try { await session?.close(); } catch { /* ignore */ }
     try { server?.close(); } catch { /* ignore */ }
     try { unlinkSync(socketPath); } catch { /* ignore */ }

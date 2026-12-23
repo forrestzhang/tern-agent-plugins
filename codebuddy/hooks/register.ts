@@ -67,7 +67,8 @@ function b64(value: string, maxBytes: number): string {
 export function encodeOsc7501(report: Osc7501Report): string {
   const pairs: string[] = [`state=${report.state}`];
   if (report.id) {
-    const ok = report.id.split('/').every((s) => ID_SEGMENT_RE.test(s));
+    const segments = report.id.split('/');
+    const ok = segments.length <= 8 && segments.every((s) => ID_SEGMENT_RE.test(s));
     if (ok && report.id.length <= 128) pairs.push(`id=${report.id}`);
   }
   const app = report.app ?? 'codebuddy';
