@@ -14,7 +14,7 @@ function writeStub(binDir, name, scriptBody) {
   fs.writeFileSync(p, `#!/usr/bin/env node\nconst fs = require('node:fs');\nconst path = require('node:path');\n${scriptBody}\n`, { mode: 0o755 });
 }
 
-function makeSandbox({ cacheVersions = [], orphanedVersions = [], failSteps = [], cbCacheVersion = '0.1.1', settings } = {}) {
+function makeSandbox({ cacheVersions = [], orphanedVersions = [], failSteps = [], cbCacheVersion = '0.1.1', cbVersion = '', settings } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tern-remote-install-test-'));
   const home = path.join(dir, 'home');
   const binDir = path.join(dir, 'bin');
@@ -55,7 +55,7 @@ if (args[0] === 'plugin' && args[1] === 'install') {
   const name = url.includes('/hermes/') ? 'hermes' : 'codebuddy';
   const dst = path.join(process.env.TERN_CONFIG_DIR, 'plugins', name);
   fs.mkdirSync(dst, { recursive: true });
-  fs.writeFileSync(path.join(dst, 'plugin.toml'), 'schema = 1\\n');
+  fs.writeFileSync(path.join(dst, 'plugin.toml'), name === 'codebuddy' ? 'schema = 1\\nid = "codebuddy"\\nversion = "0.0.0"\\n' : 'schema = 1\\n');
   process.exit(0);
 }
 process.exit(0);
@@ -63,6 +63,10 @@ process.exit(0);
   writeStub(binDir, 'codebuddy', `
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(callsLog)}, JSON.stringify({ bin: 'codebuddy', args }) + '\\n');
+if (args.length === 1 && args[0] === '--version') {
+  if (process.env.FAKE_CB_VERSION) console.log(process.env.FAKE_CB_VERSION);
+  process.exit(0);
+}
 let step = null;
 if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'add') step = 'marketplace-add';
 else if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'update') step = 'marketplace-update';
@@ -95,6 +99,7 @@ process.exit(0);
     TERN_CONFIG_DIR: ternCfg,
     CODEBUDDY_CONFIG_DIR: cbCfg,
     FAKE_CB_CACHE_VERSION: cbCacheVersion,
+    FAKE_CB_VERSION: cbVersion,
     NO_PROXY: '*',
     HTTPS_PROXY: '',
     HTTP_PROXY: '',
@@ -200,6 +205,30 @@ test('remote CodeBuddy adapter lookup skips orphaned cache directories', () => {
     assert.equal(r.status, 0, r.stderr);
     const cb = sb.readSettings().agents.custom.find((a) => a.id === 'codebuddy');
     assert.ok(cb.args[0].includes('/0.1.0/'), `expected non-orphaned 0.1.0 adapter, got ${cb.args[0]}`);
+  } finally {
+    fs.rmSync(sb.dir, { recursive: true, force: true });
+  }
+});
+
+test('remote CodeBuddy install auto-derives Tern plugin.toml version from CodeBuddy version and updates on change', () => {
+  const sb = makeSandbox({ cbCacheVersion: '0.1.3', cbVersion: '2.192.3' });
+  try {
+    const r = sb.runInstall('codebuddy', ['--from-github', 'acme/plugins']);
+    assert.equal(r.status, 0, r.stderr);
+    const tomlPath = path.join(sb.ternCfg, 'plugins', 'codebuddy', 'plugin.toml');
+    assert.match(fs.readFileSync(tomlPath, 'utf8'), /version = "2\.192\.103"/);
+    assert.ok(sb.readCalls().some((c) => c.bin === 'tern' && c.args.join(' ') === 'plugin reload codebuddy'));
+
+    // Simulate CodeBuddy upgrading to a new version; installing for it derives the new version.
+    const sb2 = makeSandbox({ cbCacheVersion: '0.1.3', cbVersion: '2.193.0' });
+    try {
+      const r2 = sb2.runInstall('codebuddy', ['--from-github', 'acme/plugins']);
+      assert.equal(r2.status, 0, r2.stderr);
+      const toml2 = path.join(sb2.ternCfg, 'plugins', 'codebuddy', 'plugin.toml');
+      assert.match(fs.readFileSync(toml2, 'utf8'), /version = "2\.193\.100"/);
+    } finally {
+      fs.rmSync(sb2.dir, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(sb.dir, { recursive: true, force: true });
   }

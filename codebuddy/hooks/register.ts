@@ -87,6 +87,14 @@ export function summarizePrompt(text: string): string {
   return firstLine.length > 120 ? `${firstLine.slice(0, 117)}...` : firstLine || 'Working';
 }
 
+/** Map CodeBuddy's own `X.Y.Z` to the Tern plugin display version `X.Y.(Z+100)`. */
+export function deriveCodebuddyVersion(rawVersion: string | undefined | null): string | undefined {
+  if (!rawVersion) return undefined;
+  const m = /(\d+)\.(\d+)\.(\d+)/.exec(rawVersion);
+  if (!m) return undefined;
+  return `${m[1]}.${m[2]}.${Number(m[3]) + 100}`;
+}
+
 function toolInputSummary(toolName: string, toolInput: unknown): string {
   const input = (toolInput && typeof toolInput === 'object' && !Array.isArray(toolInput)) ? toolInput as Record<string, unknown> : {};
   const raw = input.command ?? input.file_path ?? input.path ?? input.pattern ?? input.url ?? input.description;
@@ -101,12 +109,63 @@ export function register(on: On, options: PluginOptions): void {
   let tuiInTern = false;
   let pluginRoot = '';
   let lastPrompt = '';
+  let versionSyncDone = false;
+  let versionSyncInFlight: Promise<void> | undefined;
 
   on('session.start', async ($, e, next) => {
     const termProgram = await $.env.get('TERM_PROGRAM');
     const ternPane = await $.env.get('TERN_PANE');
     tuiInTern = Boolean(e.isInteractive && e.surface === 'terminal' && (termProgram === 'tern' || ternPane));
     pluginRoot = $.plugin.root;
+    if (!versionSyncDone) {
+      versionSyncInFlight ??= (async () => {
+        try {
+          const sv = await $.session.version();
+          const derived = deriveCodebuddyVersion(sv?.base || sv?.version);
+          if (!derived) return;
+          const dirs: string[] = [];
+          const cfgDir = await $.env.get('TERN_CONFIG_DIR');
+          if (cfgDir) dirs.push(`${cfgDir.replace(/[\\/]$/, '')}/plugins`);
+          const home = await $.env.get('HOME');
+          if (home) {
+            const h = home.replace(/[\\/]$/, '');
+            dirs.push(`${h}/Library/Application Support/Tern/plugins`, `${h}/.config/tern/plugins`);
+          }
+          const manifests = new Set<string>();
+          for (const dir of dirs) {
+            const direct = `${dir}/codebuddy/plugin.toml`;
+            if (await $.fs.exists(direct).catch(() => false)) manifests.add(direct);
+            const linkFile = `${dir}/codebuddy.path`;
+            if (await $.fs.exists(linkFile).catch(() => false)) {
+              const linked = await $.fs.read(linkFile).catch(() => undefined);
+              if (typeof linked === 'string' && linked.trim()) {
+                const p = `${linked.trim().replace(/[\\/]$/, '')}/plugin.toml`;
+                if (await $.fs.exists(p).catch(() => false)) manifests.add(p);
+              }
+            }
+          }
+          let changed = false;
+          for (const file of manifests) {
+            const text = await $.fs.read(file).catch(() => undefined);
+            if (typeof text !== 'string' || !/^id\s*=\s*"codebuddy"\s*$/m.test(text)) continue;
+            if (!/^version\s*=\s*"[^"]*"/m.test(text)) continue;
+            const nextText = text.replace(/^version\s*=\s*"[^"]*"/m, `version = "${derived}"`);
+            if (nextText !== text) {
+              await $.fs.write(file, nextText);
+              changed = true;
+            }
+          }
+          if (changed) {
+            const ternEnv = await $.env.get('TERN_EXE');
+            const macTern = '/Applications/Tern.app/Contents/MacOS/tern';
+            const ternExe = ternEnv || ((await $.fs.exists(macTern).catch(() => false)) ? macTern : 'tern');
+            await $.process.run([ternExe, 'plugin', 'reload', 'codebuddy'], { timeoutMs: 8000 }).then(() => undefined, () => undefined);
+          }
+          versionSyncDone = true;
+        } catch { /* best-effort sync; never block session start */ }
+      })().finally(() => { versionSyncInFlight = undefined; });
+      await versionSyncInFlight;
+    }
     if (tuiInTern) {
       if (editorEnabled && pluginRoot) {
         const editorCmd = `${pluginRoot}/bin/cb-tern-editor`;

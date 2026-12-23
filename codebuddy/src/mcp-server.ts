@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import * as net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { isRecord } from './type-guards';
+import { getCodebuddyDisplayVersion } from './version';
 import { findTern } from './cli-locator';
 import { jsonResult, runTern, textResult, tryParseJson } from './mcp-cli';
 import { viewSpecSchema, type ViewNodeSpec } from './tsp-view';
@@ -141,7 +142,7 @@ class SurfaceManager {
 }
 
 export function createTernMcpServer(): McpServer {
-  const server = new McpServer({ name: 'codebuddy-tern', version: '0.1.2' });
+  const server = new McpServer({ name: 'codebuddy-tern', version: getCodebuddyDisplayVersion() });
   const surfaces = new SurfaceManager();
 
   const blockParam = (def?: string) => z.string().optional().describe(`Target Tern block: numeric id, @focused, title or program name${def ? ` (default ${def})` : ''}`);

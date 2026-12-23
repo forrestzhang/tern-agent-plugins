@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { detectCodebuddyVersion, deriveCodebuddyVersion, syncPluginTomlVersion } from './sync-tern-version.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -119,6 +120,16 @@ console.log(`[tern] Registered custom agent "codebuddy" in ${settingsPath}`);
 // Link Tern plugin
 const linkRes = run(ternBin, ['plugin', 'link', join(root, 'tern-plugin')], { quiet: true });
 console.log(`[tern] plugin link: ${(linkRes.stdout || linkRes.stderr).trim() || (linkRes.ok ? 'ok' : 'failed (will load on next Tern start)')}`);
+
+// Sync Tern plugin version from the installed CodeBuddy version (auto-derived, never hand-maintained)
+const derivedTernVersion = deriveCodebuddyVersion(detectCodebuddyVersion(which('codebuddy') || 'codebuddy'));
+const syncRes = syncPluginTomlVersion(join(root, 'tern-plugin', 'plugin.toml'), derivedTernVersion);
+if (syncRes.updated || linkRes.ok) {
+  run(ternBin, ['plugin', 'reload', 'codebuddy'], { quiet: true });
+}
+if (syncRes.version) {
+  console.log(`[tern] Companion plugin version synced from CodeBuddy: ${syncRes.version}`);
+}
 
 // Optional shell hook
 const SHELL_BEGIN = '# >>> codebuddy-tern acp >>>';

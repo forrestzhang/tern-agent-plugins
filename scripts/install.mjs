@@ -139,6 +139,37 @@ function ternConfigDir(ternBin) {
   return path.join(cfg, process.platform === 'win32' ? 'Tern' : 'tern');
 }
 
+// Derive Tern plugin version from CodeBuddy's own X.Y.Z -> X.Y.(Z+100) (patch offset keeps it distinct).
+function syncTernPluginVersionFromCodebuddy(cbBin, ternBin, cfgDir, allowRunCli) {
+  let raw;
+  try {
+    const real = fs.realpathSync(cbBin);
+    const pkgPath = path.resolve(path.dirname(real), '..', 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      if (typeof pkg.version === 'string' && /\d+\.\d+\.\d+/.test(pkg.version)) raw = pkg.version;
+    }
+  } catch { /* fall through to --version when allowed */ }
+  if (!raw && allowRunCli) {
+    const cbOut = run(cbBin, ['--version'], { quiet: true, allowFail: true });
+    const m = cbOut.ok ? /(\d+\.\d+\.\d+)/.exec(cbOut.out) : null;
+    if (m) raw = m[0];
+  }
+  const dm = raw ? /(\d+)\.(\d+)\.(\d+)/.exec(raw) : null;
+  if (!dm) return;
+  const derived = `${dm[1]}.${dm[2]}.${Number(dm[3]) + 100}`;
+  const manifest = path.join(cfgDir, 'plugins', 'codebuddy', 'plugin.toml');
+  if (!fs.existsSync(manifest)) return;
+  const text = fs.readFileSync(manifest, 'utf8');
+  if (!/^version\s*=\s*"[^"]*"/m.test(text)) return;
+  const next = text.replace(/^version\s*=\s*"[^"]*"/m, `version = "${derived}"`);
+  if (next !== text) {
+    fs.writeFileSync(manifest, next, 'utf8');
+    run(ternBin, ['plugin', 'reload', 'codebuddy'], { quiet: true, allowFail: true });
+  }
+  console.log(`[tern] Companion plugin version synced from CodeBuddy: ${derived}`);
+}
+
 const ternBin = resolveTernBin();
 if (!ternBin) {
   console.error('Tern CLI not found. Install Tern first: https://docs.stencil.so/tern/');
@@ -218,6 +249,7 @@ if (target === 'hermes') {
       if (!inst.ok) run(cb, ['plugin', 'update', 'tern@codebuddy-tern'], { quiet: true });
     }
     run(ternBin, ['plugin', 'install', `github.com/${remoteRepo}/codebuddy/tern-plugin`, '--force']);
+    syncTernPluginVersionFromCodebuddy(cb, ternBin, configDir, !skipCodebuddy);
   }
   // Locate committed prebuilt adapter inside CodeBuddy's immutable plugin cache.
   const cbConfig = process.env.CODEBUDDY_CONFIG_DIR || path.join(HOME, '.codebuddy');

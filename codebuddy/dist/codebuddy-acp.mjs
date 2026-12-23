@@ -1335,10 +1335,10 @@ var nanoid = /^[a-zA-Z0-9_-]{21}$/;
 var duration = /^P(?:(\d+W)|(?!.*W)(?=\d|T\d)(\d+Y)?(\d+M)?(\d+D)?(T(?=\d)(\d+H)?(\d+M)?(\d+([.,]\d+)?S)?)?)$/;
 var extendedDuration = /^[-+]?P(?!$)(?:(?:[-+]?\d+Y)|(?:[-+]?\d+[.,]\d+Y$))?(?:(?:[-+]?\d+M)|(?:[-+]?\d+[.,]\d+M$))?(?:(?:[-+]?\d+W)|(?:[-+]?\d+[.,]\d+W$))?(?:(?:[-+]?\d+D)|(?:[-+]?\d+[.,]\d+D$))?(?:T(?=[\d+-])(?:(?:[-+]?\d+H)|(?:[-+]?\d+[.,]\d+H$))?(?:(?:[-+]?\d+M)|(?:[-+]?\d+[.,]\d+M$))?(?:[-+]?\d+(?:[.,]\d+)?S)?)??$/;
 var guid = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$/;
-var uuid = (version2) => {
-  if (!version2)
+var uuid = (version3) => {
+  if (!version3)
     return /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000)$/;
-  return new RegExp(`^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-${version2}[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$`);
+  return new RegExp(`^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-${version3}[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$`);
 };
 var uuid4 = /* @__PURE__ */ uuid(4);
 var uuid6 = /* @__PURE__ */ uuid(6);
@@ -13122,11 +13122,11 @@ var Connection = class {
     const id = this.nextRequestId++;
     let cancel = () => {
     };
-    const response = new Promise((resolve3, reject) => {
+    const response = new Promise((resolve4, reject) => {
       const pendingResponse = {
         resolve: (value) => {
           try {
-            resolve3(mapResponse ? mapResponse(value) : value);
+            resolve4(mapResponse ? mapResponse(value) : value);
           } catch (error40) {
             reject(error40);
           }
@@ -13183,8 +13183,8 @@ var Connection = class {
     this.stream = stream;
     this.staticHandlers = handlers;
     this.allowBatches = options?.allowBatches ?? true;
-    this.closedPromise = new Promise((resolve3) => {
-      this.abortController.signal.addEventListener("abort", () => resolve3());
+    this.closedPromise = new Promise((resolve4) => {
+      this.abortController.signal.addEventListener("abort", () => resolve4());
     });
     void this.receive();
   }
@@ -14163,8 +14163,8 @@ var AsyncQueue = class {
     if (this.failed) {
       return Promise.reject(this.failure);
     }
-    return new Promise((resolve3, reject) => {
-      this.waiters.push({ resolve: resolve3, reject });
+    return new Promise((resolve4, reject) => {
+      this.waiters.push({ resolve: resolve4, reject });
     });
   }
 };
@@ -15075,7 +15075,7 @@ var TerminalHandle = class _TerminalHandle {
 };
 
 // src/adapter.ts
-import { existsSync as existsSync2 } from "node:fs";
+import { existsSync as existsSync4 } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 // src/cli-locator.ts
@@ -15203,6 +15203,9 @@ var CodeBuddyStreamClient = class {
   }
   get running() {
     return !this.closed && this.proc !== void 0 && this.proc.exitCode === null;
+  }
+  get pid() {
+    return this.proc?.pid;
   }
   start() {
     if (this.proc || this.closed) return;
@@ -15374,13 +15377,13 @@ var CodeBuddyStreamClient = class {
   sendControlRequest(request, timeoutMs = 3e4) {
     this.start();
     const requestId = `cbc_${Date.now()}_${++this.counter}`;
-    const { promise: promise2, resolve: resolve3, reject } = Promise.withResolvers();
+    const { promise: promise2, resolve: resolve4, reject } = Promise.withResolvers();
     const timer = setTimeout(() => {
       this.pending.delete(requestId);
       reject(new Error(`CodeBuddy control request timed out: ${String(request.subtype)}`));
     }, timeoutMs);
     timer.unref?.();
-    this.pending.set(requestId, { resolve: resolve3, reject, timer });
+    this.pending.set(requestId, { resolve: resolve4, reject, timer });
     this.writeLine({ type: "control_request", request_id: requestId, request });
     return promise2;
   }
@@ -15463,9 +15466,182 @@ var CodeBuddyStreamClient = class {
   }
 };
 
+// src/version.ts
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { existsSync as existsSync2, readFileSync, realpathSync as realpathSync2 } from "node:fs";
+import { dirname as dirname2, resolve as resolve2 } from "node:path";
+
+// package.json
+var version2 = "0.1.4";
+
+// src/version.ts
+function deriveCodebuddyVersion(rawVersion) {
+  if (!rawVersion) return void 0;
+  const m = /(\d+)\.(\d+)\.(\d+)/.exec(rawVersion);
+  if (!m) return void 0;
+  return `${m[1]}.${m[2]}.${Number(m[3]) + 100}`;
+}
+var detectedCache = /* @__PURE__ */ new Map();
+function readPackageVersion(pkgJsonPath) {
+  try {
+    if (!existsSync2(pkgJsonPath)) return void 0;
+    const data = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
+    if (typeof data.name === "string" && data.name.includes("codebuddy") && typeof data.version === "string" && /\d+\.\d+\.\d+/.test(data.version)) {
+      return data.version;
+    }
+  } catch {
+  }
+  return void 0;
+}
+function detectCodebuddyVersion(launch, fresh = false) {
+  const resolved = launch ?? findCodebuddy();
+  const key = `${resolved.binPath}|${resolved.command}|${resolved.prefixArgs.join(" ")}`;
+  if (!fresh && detectedCache.has(key)) return detectedCache.get(key);
+  let found;
+  const candidates = /* @__PURE__ */ new Set();
+  try {
+    const real = existsSync2(resolved.binPath) ? realpathSync2(resolved.binPath) : resolved.binPath;
+    const dir = dirname2(real);
+    candidates.add(resolve2(dir, "..", "package.json"));
+    candidates.add(resolve2(dir, "package.json"));
+  } catch {
+  }
+  for (const arg of resolved.prefixArgs) {
+    if (/\.[cm]?js$/.test(arg)) {
+      candidates.add(resolve2(dirname2(arg), "..", "package.json"));
+      candidates.add(resolve2(dirname2(arg), "package.json"));
+    }
+  }
+  for (const p of candidates) {
+    const v = readPackageVersion(p);
+    if (v) {
+      found = v;
+      break;
+    }
+  }
+  if (!found) {
+    const attempts = [[resolved.binPath || "codebuddy", ["--version"]]];
+    if (resolved.command && (resolved.command !== resolved.binPath || resolved.prefixArgs.length)) {
+      attempts.push([resolved.command, [...resolved.prefixArgs, "--version"]]);
+    }
+    for (const [cmd, args] of attempts) {
+      try {
+        const out = execFileSync2(cmd, args, { encoding: "utf8", timeout: 4e3, stdio: ["ignore", "pipe", "ignore"] });
+        const m = /(\d+\.\d+\.\d+)/.exec(out);
+        if (m) {
+          found = m[0];
+          break;
+        }
+      } catch {
+      }
+    }
+  }
+  detectedCache.set(key, found);
+  return found;
+}
+function getCodebuddyDisplayVersion(launch, fresh = false) {
+  return deriveCodebuddyVersion(detectCodebuddyVersion(launch, fresh)) ?? version2;
+}
+function getCodebuddyRawVersion(launch) {
+  return detectCodebuddyVersion(launch);
+}
+
+// src/local-endpoint.ts
+import { execFileSync as execFileSync3 } from "node:child_process";
+import { existsSync as existsSync3, readFileSync as readFileSync2, readdirSync as readdirSync2, readlinkSync } from "node:fs";
+function parseLsofListenUrls(output) {
+  const preferred = [];
+  const rest = [];
+  for (const line of output.split("\n")) {
+    if (!line.startsWith("n")) continue;
+    const m = /^(.*):(\d+)$/.exec(line.slice(1).trim());
+    if (!m) continue;
+    const host = m[1].replace(/^\[|\]$/g, "");
+    const port = Number(m[2]);
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) continue;
+    let url2;
+    let isPreferred = false;
+    if (host === "127.0.0.1") {
+      url2 = `http://127.0.0.1:${port}`;
+      isPreferred = true;
+    } else if (host === "*" || host === "0.0.0.0" || host === "::") {
+      url2 = `http://127.0.0.1:${port}`;
+    } else if (host === "::1") {
+      url2 = `http://[::1]:${port}`;
+    } else if (host.startsWith("::ffff:127.")) {
+      url2 = `http://${host.slice("::ffff:".length)}:${port}`;
+    }
+    if (url2) {
+      const target = isPreferred ? preferred : rest;
+      if (!target.includes(url2)) target.push(url2);
+    }
+  }
+  return [...preferred, ...rest];
+}
+function detectLinuxListenUrls(pid) {
+  const fdDir = `/proc/${pid}/fd`;
+  const inodes = /* @__PURE__ */ new Set();
+  for (const fd of readdirSync2(fdDir)) {
+    try {
+      const m = /^socket:\[(\d+)\]$/.exec(readlinkSync(`${fdDir}/${fd}`));
+      if (m) inodes.add(m[1]);
+    } catch {
+    }
+  }
+  if (!inodes.size) return [];
+  const preferred = [];
+  const rest = [];
+  for (const file2 of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+    let text;
+    try {
+      text = readFileSync2(file2, "utf8");
+    } catch {
+      continue;
+    }
+    for (const line of text.split("\n").slice(1)) {
+      const cols = line.trim().split(/\s+/);
+      if (cols.length < 10 || cols[3] !== "0A" || !inodes.has(cols[9])) continue;
+      const [addrHex, portHex] = cols[1].split(":");
+      const port = Number.parseInt(portHex, 16);
+      if (!Number.isInteger(port) || port <= 0 || port > 65535) continue;
+      const url2 = `http://127.0.0.1:${port}`;
+      if (addrHex.toUpperCase() === "0100007F") {
+        if (!preferred.includes(url2)) preferred.push(url2);
+      } else if (/^0+$/i.test(addrHex)) {
+        if (!rest.includes(url2)) rest.push(url2);
+      }
+    }
+  }
+  return [...preferred, ...rest];
+}
+function detectLocalEndpointUrlSync(pid) {
+  if (pid === void 0 || !Number.isInteger(pid) || pid <= 0) return void 0;
+  try {
+    if (process.platform === "linux") {
+      const urls = detectLinuxListenUrls(pid);
+      if (urls.length) return urls[0];
+    }
+    const bins = existsSync3("/usr/sbin/lsof") ? ["/usr/sbin/lsof", "lsof"] : ["lsof"];
+    for (const bin of bins) {
+      try {
+        const out = execFileSync3(bin, ["-nP", "-F", "n", "-iTCP", "-sTCP:LISTEN", "-a", "-p", String(pid)], {
+          encoding: "utf8",
+          timeout: 1500,
+          stdio: ["ignore", "pipe", "ignore"]
+        });
+        const urls = parseLsofListenUrls(out);
+        if (urls.length) return urls[0];
+      } catch {
+      }
+    }
+  } catch {
+  }
+  return void 0;
+}
+
 // src/tool-mapper.ts
 import { readFile } from "node:fs/promises";
-import { isAbsolute, relative, resolve as resolve2, sep } from "node:path";
+import { isAbsolute, relative, resolve as resolve3, sep } from "node:path";
 function strField(obj, key) {
   const v = obj?.[key];
   return typeof v === "string" ? v : void 0;
@@ -15591,7 +15767,7 @@ var ToolPresenter = class {
   }
   resolvePath(raw) {
     if (!raw) return void 0;
-    return isAbsolute(raw) ? raw : resolve2(this.cwd, raw);
+    return isAbsolute(raw) ? raw : resolve3(this.cwd, raw);
   }
   getTool(toolUseId) {
     return this.tools.get(toolUseId);
@@ -15981,7 +16157,7 @@ var CodebuddyAcpAgent = class {
     this.clientTerminalOutput = meta.terminal_output === true || meta.terminal_output_delta === true;
     return {
       protocolVersion: PROTOCOL_VERSION,
-      agentInfo: { name: "codebuddy-tern", title: "CodeBuddy (Tern)", version: "0.1.2" },
+      agentInfo: { name: "codebuddy-tern", title: "CodeBuddy (Tern)", version: getCodebuddyDisplayVersion(this.opts.cliLaunch) },
       authMethods: [],
       agentCapabilities: {
         loadSession: true,
@@ -16041,8 +16217,8 @@ var CodebuddyAcpAgent = class {
       initialModel: void 0,
       initialMode: void 0
     });
-    await new Promise((resolve3) => {
-      const t = setTimeout(resolve3, 2500);
+    await new Promise((resolve4) => {
+      const t = setTimeout(resolve4, 2500);
       t.unref?.();
     });
     session.replaying = false;
@@ -16327,8 +16503,28 @@ var CodebuddyAcpAgent = class {
       if (s.disposed) return;
       void this.emitCommands(s);
       void this.notify(s.acpSessionId, { sessionUpdate: "config_option_update", configOptions: this.buildConfigOptions(s) });
+      void this.emitStartupInfoNotice(s, 0);
     }, 120);
     t.unref?.();
+  }
+  async emitStartupInfoNotice(s, attempt) {
+    if (s.disposed || this.disposed) return;
+    const pid = s.client.pid;
+    const url2 = pid ? detectLocalEndpointUrlSync(pid) : void 0;
+    if (!url2 && attempt < 3) {
+      const t = setTimeout(() => {
+        void this.emitStartupInfoNotice(s, attempt + 1);
+      }, 500);
+      t.unref?.();
+      return;
+    }
+    const rawVersion = getCodebuddyRawVersion(this.opts.cliLaunch);
+    await this.notify(s.acpSessionId, {
+      sessionUpdate: "notice",
+      severity: "info",
+      title: rawVersion ? `CodeBuddy Code v${rawVersion}` : "CodeBuddy",
+      ...url2 ? { description: url2 } : {}
+    });
   }
   async emitCommands(s) {
     if (!s.commands.length) return;
@@ -16348,11 +16544,11 @@ var CodebuddyAcpAgent = class {
     }
   }
   async runPrompt(s, params) {
-    const { promise: promise2, resolve: resolve3, reject } = Promise.withResolvers();
+    const { promise: promise2, resolve: resolve4, reject } = Promise.withResolvers();
     const { promise: cancelSignal, resolve: resolveCancel } = Promise.withResolvers();
     s.cancelSignal = cancelSignal;
     s.cancelTrigger = () => resolveCancel(null);
-    const turn = { cancelled: false, stopReason: "end_turn", promise: promise2, resolve: resolve3, reject };
+    const turn = { cancelled: false, stopReason: "end_turn", promise: promise2, resolve: resolve4, reject };
     s.activeTurn = turn;
     s.streamedByMessage.clear();
     const blocks = [];
@@ -16828,8 +17024,8 @@ function nodeStdinReadable() {
 function nodeStdoutWritable() {
   return new WritableStream({
     write(chunk) {
-      const { promise: promise2, resolve: resolve3 } = Promise.withResolvers();
-      process.stdout.write(chunk, () => resolve3());
+      const { promise: promise2, resolve: resolve4 } = Promise.withResolvers();
+      process.stdout.write(chunk, () => resolve4());
       return promise2;
     }
   });
@@ -16841,7 +17037,7 @@ function createAdapter(options = {}) {
   console.debug = console.error;
   const cli = options.cliLaunch ?? findCodebuddy();
   const siblingMcp = fileURLToPath(new URL("./mcp-server.mjs", import.meta.url));
-  const ternMcpServerPath = options.ternMcpServerPath ?? (existsSync2(siblingMcp) ? siblingMcp : void 0);
+  const ternMcpServerPath = options.ternMcpServerPath ?? (existsSync4(siblingMcp) ? siblingMcp : void 0);
   const stream = ndJsonStream2(nodeStdoutWritable(), nodeStdinReadable());
   let agent2;
   const connection = new AgentSideConnection((client) => {

@@ -46,6 +46,8 @@ function debugLog(tag: string, payload: unknown): void {
 }
 import { CodeBuddyStreamClient, type PermissionCallbackRequest, type PermissionCallbackResult, type StreamClientOptions } from './stream-client';
 import { isRecord, asNumber, asString } from './type-guards';
+import { getCodebuddyDisplayVersion, getCodebuddyRawVersion } from './version';
+import { detectLocalEndpointUrlSync } from './local-endpoint';
 import { ToolPresenter, isPlanTool, resultText } from './tool-mapper';
 
 const EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -284,7 +286,7 @@ export class CodebuddyAcpAgent implements Agent {
 
     return {
       protocolVersion: PROTOCOL_VERSION,
-      agentInfo: { name: 'codebuddy-tern', title: 'CodeBuddy (Tern)', version: '0.1.2' },
+      agentInfo: { name: 'codebuddy-tern', title: 'CodeBuddy (Tern)', version: getCodebuddyDisplayVersion(this.opts.cliLaunch) },
       authMethods: [],
       agentCapabilities: {
         loadSession: true,
@@ -666,8 +668,27 @@ export class CodebuddyAcpAgent implements Agent {
       if (s.disposed) return;
       void this.emitCommands(s);
       void this.notify(s.acpSessionId, { sessionUpdate: 'config_option_update', configOptions: this.buildConfigOptions(s) });
+      void this.emitStartupInfoNotice(s, 0);
     }, 120);
     t.unref?.();
+  }
+
+  private async emitStartupInfoNotice(s: SessionState, attempt: number): Promise<void> {
+    if (s.disposed || this.disposed) return;
+    const pid = s.client.pid;
+    const url = pid ? detectLocalEndpointUrlSync(pid) : undefined;
+    if (!url && attempt < 3) {
+      const t = setTimeout(() => { void this.emitStartupInfoNotice(s, attempt + 1); }, 500);
+      t.unref?.();
+      return;
+    }
+    const rawVersion = getCodebuddyRawVersion(this.opts.cliLaunch);
+    await this.notify(s.acpSessionId, {
+      sessionUpdate: 'notice',
+      severity: 'info',
+      title: rawVersion ? `CodeBuddy Code v${rawVersion}` : 'CodeBuddy',
+      ...(url ? { description: url } : {}),
+    });
   }
 
   private async emitCommands(s: SessionState): Promise<void> {

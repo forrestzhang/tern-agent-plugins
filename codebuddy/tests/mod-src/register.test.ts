@@ -104,4 +104,29 @@ describe('codebuddy-tern Mod', () => {
     expect(oscs).toEqual([]);
     expect(r.text).toBe('ok');
   });
+
+  test('auto-syncs Tern plugin.toml version from CodeBuddy session.version via sandbox fs APIs', async ($, on) => {
+    setupBottom(on);
+    mock.env(on, { TERM_PROGRAM: 'xterm-256color', TERN_CONFIG_DIR: '/mock-tern', TERN_EXE: '/mock-tern-bin' });
+    const manifest = '/mock-tern/plugins/codebuddy/plugin.toml';
+    const files: Record<string, string> = {
+      [manifest]: 'schema = 1\nid = "codebuddy"\nname = "CodeBuddy"\nversion = "0.1.2"\n',
+    };
+    const runs: string[][] = [];
+    on('session.version', () => ({ value: { version: '2.191.6', base: '2.191.6' } }));
+    on('fs.exists', (_$, e: { path: string }) => ({ value: e.path in files || e.path === '/mock-tern-bin' }));
+    on('fs.read', (_$, e: { path: string }) => {
+      if (!(e.path in files)) throw new Error(`ENOENT: ${e.path}`);
+      return { value: files[e.path] };
+    });
+    on('fs.write', (_$, e: { path: string; text: string }) => { files[e.path] = e.text; return { value: undefined }; });
+    on('process.run', (_$, e: { argv: readonly string[] }) => {
+      runs.push([...e.argv]);
+      return { value: { exitCode: 0, stdout: '', stderr: '' } };
+    });
+
+    await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true });
+    expect(files[manifest].includes('version = "2.191.106"')).toBe(true);
+    expect(runs.some((argv) => argv[0] === '/mock-tern-bin' && argv.slice(1).join(' ') === 'plugin reload codebuddy')).toBe(true);
+  });
 });

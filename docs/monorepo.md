@@ -117,14 +117,21 @@ git add codebuddy/dist
 
 两个子插件版本独立演进：
 
-- 子包版本号在各自的 `plugin.json` / `plugin.toml` / `package.json` 中维护。
-- **Git Tag 用子包前缀**：`codebuddy-v0.2.0`、`hermes-v0.2.0`。这样 GitHub Releases 页面能清楚区分某次 release 属于哪个 Agent，互不挤占语义化版本线。
+- 子包发布版本号在各自的 `package.json` 及官方插件 `plugin.json` 中维护（Hermes 的 `plugin.toml` 是发布版本，与 `package.json` 保持一致）。
+- **CodeBuddy 展示版本动态跟随 CodeBuddy 自身版本，绝不写死**：
+  - CodeBuddy 官方插件缓存按 `plugin.json` / `package.json` / 两个 `marketplace.json` 的 `version`（集成插件自身发布版本，如 `0.1.4`）做不可变缓存目录，因此这几个发布版本保持相等、按插件发版递增。
+  - Tern 伴侣插件 `codebuddy/tern-plugin/plugin.toml` 的 `id = "codebuddy"`、`name = "CodeBuddy"`，`tern plugin list` 和偏好设置直接把它显示为 CodeBuddy 的版本，所以它的 `version` **动态推导自本机 CodeBuddy 自身版本**，规则为：CodeBuddy `X.Y.Z` → `X.Y.(Z+100)`（例如 CodeBuddy `2.191.6` → `2.191.106`，CodeBuddy 升级到 `2.191.7` 自动变为 `2.191.107`，升级到 `2.192.0` 自动变为 `2.192.100`）。`+100` 补丁偏移保证补丁号始终与 CodeBuddy 官方补丁号区分。
+  - 自动同步时机（无需手工改 `plugin.toml`）：
+    1. ACP `agentInfo.version`（`src/acp-agent.ts`）与 MCP server `version`（`src/mcp-server.ts`）在运行时通过 `src/version.ts` 自动探测已安装 CodeBuddy CLI 版本（优先读 CLI 旁 `package.json`，回退 `--version`，结果按进程缓存）实时计算。
+    2. `codebuddy/tern-plugin/plugin.toml` 在安装时（`codebuddy/scripts/install.mjs`、`scripts/install.mjs` 远程模式）自动改写为本机 CodeBuddy 派生版本；并在 Mod hook `session.start` 时通过 `$.session.version()` 获取当前引擎版本，发现本机 Tern 中已安装或链接的 `codebuddy` 插件 `plugin.toml` 版本不一致时自动写入并执行 `tern plugin reload codebuddy`（每个引擎进程最多同步一次，每个进程只会同步该进程自己的 CodeBuddy 版本）。
+  - `scripts/check.mjs` 对 `codebuddy/tern-plugin/plugin.toml` **只校验 `X.Y.Z` 格式且补丁号 `>= 100`**（保证与 CodeBuddy 官方补丁号区分），**不再要求它与 `plugin.json` 相等**——本地 CodeBuddy 升级后 `plugin.toml` 被自动改写是正常状态，不要手工改回固定值。
+- **Git Tag 用子包前缀**：`codebuddy-v0.1.4`（对应 `plugin.json` 发布版本）、`hermes-v0.2.0`。这样 GitHub Releases 页面能清楚区分某次 release 属于哪个 Agent，互不挤占语义化版本线。
 - 每次发版流程：
-  1. 更新对应子目录的版本号和 CHANGELOG（如有）。
-  2. 若是 CodeBuddy，同步更新以下所有 `version` 字段（`node scripts/check.mjs` 会校验一致性），并重新 `npm run build` 提交 `dist/`：`codebuddy/.codebuddy-plugin/plugin.json`、`codebuddy/package.json` 与 `package-lock.json`、`codebuddy/tern-plugin/plugin.toml`、`codebuddy/.codebuddy-plugin/marketplace.json`、根 `.codebuddy-plugin/marketplace.json`（含条目 `version`）。
-     > 为什么必须升 `version`：CodeBuddy 插件缓存目录按版本号不可变保存。`--from-github` 重跑对 Tern 侧是 `--force` 替换，但 CodeBuddy 侧的 `dist/codebuddy-acp.mjs` / `mcp-server.mjs` / Mod hooks 只有在 `version` 变化时才生成新缓存目录并被安装器切换过去；不升版本号会导致远程用户只更新 `window.luau` 而继续运行旧适配器。
-  3. 跑 `node scripts/check.mjs` 和对应子包的 `npm test`。
-  4. 打 Tag `git tag codebuddy-vX.Y.Z` 推送；可选在 GitHub 建 Release 说明变更。
+  1. 更新对应子目录的发布版本号和 CHANGELOG（如有）。CodeBuddy 的 `plugin.toml` 展示版本无需手工维护，提交仓库里的基线值保持合法格式（`patch >= 100`）即可。
+  2. 若是 CodeBuddy，同步更新以下发布版本字段（`node scripts/check.mjs` 会校验一致性）：`codebuddy/.codebuddy-plugin/plugin.json`、`codebuddy/package.json` 与 `package-lock.json`、`codebuddy/.codebuddy-plugin/marketplace.json`、根 `.codebuddy-plugin/marketplace.json`（含条目 `version`），并重新 `npm run build` 提交 `dist/`。注意 `codebuddy/tern-plugin/plugin.toml` 不在此列，它由 CodeBuddy 版本自动驱动。
+     > 为什么必须升 `plugin.json` 发布 `version`：CodeBuddy 插件缓存目录按版本号不可变保存。`--from-github` 重跑对 Tern 侧是 `--force` 替换，但 CodeBuddy 侧的 `dist/codebuddy-acp.mjs` / `mcp-server.mjs` / Mod hooks 只有在发布 `version` 变化时才生成新缓存目录并被安装器切换过去；不升版本号会导致远程用户只更新 `window.luau` 而继续运行旧适配器。
+  3. 跑 `node scripts/check.mjs` 和对应子包的 `npm test`（测试不依赖 `plugin.toml` 的具体版本数字，本地 CodeBuddy 升级导致它被自动改写也能通过）。
+  4. 打 Tag `git tag codebuddy-vX.Y.Z`（如 `codebuddy-v0.1.4`，对应 `plugin.json` 发布版本）推送；可选在 GitHub 建 Release 说明变更。
   5. 提醒用户升级命令（`codebuddy plugin marketplace update` + `codebuddy plugin update`，Tern 用 `tern plugin install ... --force` 或重跑 `install.mjs`）。
 
 ## 7. 未来接入第 3 个 Agent（例如 Codex / Gemini CLI）的 Checklist

@@ -14,6 +14,8 @@ const entries = {
   'tool-mapper.mjs': 'src/tool-mapper.ts',
   'tsp-view.mjs': 'src/tsp-view.ts',
   'register.mjs': 'hooks/register.ts',
+  'version.mjs': 'src/version.ts',
+  'local-endpoint.mjs': 'src/local-endpoint.ts',
   'stream-client.mjs': 'src/stream-client.ts',
 };
 

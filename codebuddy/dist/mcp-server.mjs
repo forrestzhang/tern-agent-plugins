@@ -2984,7 +2984,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve2.call(this, root, ref);
+      let _sch = resolve3.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a = root.localRefs) === null || _a === void 0 ? void 0 : _a[ref];
         const { schemaId } = this.opts;
@@ -3011,7 +3011,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve2(root, ref) {
+    function resolve3(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -3875,7 +3875,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve2(baseURI, relativeURI, options) {
+    function resolve3(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -4266,7 +4266,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize,
-      resolve: resolve2,
+      resolve: resolve3,
       resolveComponent,
       equal,
       serialize,
@@ -8233,11 +8233,11 @@ function datetimeRegex(args) {
   regex = `${regex}(${opts.join("|")})`;
   return new RegExp(`^${regex}$`);
 }
-function isValidIP(ip, version2) {
-  if ((version2 === "v4" || !version2) && ipv4Regex.test(ip)) {
+function isValidIP(ip, version3) {
+  if ((version3 === "v4" || !version3) && ipv4Regex.test(ip)) {
     return true;
   }
-  if ((version2 === "v6" || !version2) && ipv6Regex.test(ip)) {
+  if ((version3 === "v6" || !version3) && ipv6Regex.test(ip)) {
     return true;
   }
   return false;
@@ -8264,11 +8264,11 @@ function isValidJWT(jwt, alg) {
     return false;
   }
 }
-function isValidCidr(ip, version2) {
-  if ((version2 === "v4" || !version2) && ipv4CidrRegex.test(ip)) {
+function isValidCidr(ip, version3) {
+  if ((version3 === "v4" || !version3) && ipv4CidrRegex.test(ip)) {
     return true;
   }
-  if ((version2 === "v6" || !version2) && ipv6CidrRegex.test(ip)) {
+  if ((version3 === "v6" || !version3) && ipv6CidrRegex.test(ip)) {
     return true;
   }
   return false;
@@ -12012,10 +12012,10 @@ var ksuid = /^[A-Za-z0-9]{27}$/;
 var nanoid = /^[a-zA-Z0-9_-]{21}$/;
 var duration = /^P(?:(\d+W)|(?!.*W)(?=\d|T\d)(\d+Y)?(\d+M)?(\d+D)?(T(?=\d)(\d+H)?(\d+M)?(\d+([.,]\d+)?S)?)?)$/;
 var guid = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$/;
-var uuid = (version2) => {
-  if (!version2)
+var uuid = (version3) => {
+  if (!version3)
     return /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000)$/;
-  return new RegExp(`^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-${version2}[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$`);
+  return new RegExp(`^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-${version3}[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$`);
 };
 var email = /^(?!\.)(?!.*\.\.)([A-Za-z0-9_'+\-\.]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$/;
 var _emoji = `^(\\p{Extended_Pictographic}|\\p{Emoji_Component})+$`;
@@ -19429,7 +19429,7 @@ var Protocol = class {
           return;
         }
         const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-        await new Promise((resolve2) => setTimeout(resolve2, pollInterval));
+        await new Promise((resolve3) => setTimeout(resolve3, pollInterval));
         options?.signal?.throwIfAborted();
       }
     } catch (error2) {
@@ -19446,7 +19446,7 @@ var Protocol = class {
    */
   request(request, resultSchema, options) {
     const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-    return new Promise((resolve2, reject) => {
+    return new Promise((resolve3, reject) => {
       const earlyReject = (error2) => {
         reject(error2);
       };
@@ -19524,7 +19524,7 @@ var Protocol = class {
           if (!parseResult.success) {
             reject(parseResult.error);
           } else {
-            resolve2(parseResult.data);
+            resolve3(parseResult.data);
           }
         } catch (error2) {
           reject(error2);
@@ -19786,12 +19786,12 @@ var Protocol = class {
       }
     } catch {
     }
-    return new Promise((resolve2, reject) => {
+    return new Promise((resolve3, reject) => {
       if (signal.aborted) {
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
         return;
       }
-      const timeoutId = setTimeout(resolve2, interval);
+      const timeoutId = setTimeout(resolve3, interval);
       signal.addEventListener("abort", () => {
         clearTimeout(timeoutId);
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -20931,7 +20931,7 @@ var McpServer = class {
     let task = createTaskResult.task;
     const pollInterval = task.pollInterval ?? 5e3;
     while (task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled") {
-      await new Promise((resolve2) => setTimeout(resolve2, pollInterval));
+      await new Promise((resolve3) => setTimeout(resolve3, pollInterval));
       const updatedTask = await extra.taskStore.getTask(taskId);
       if (!updatedTask) {
         throw new McpError(ErrorCode.InternalError, `Task ${taskId} not found during polling`);
@@ -21595,12 +21595,12 @@ var StdioServerTransport = class {
     this.onclose?.();
   }
   send(message) {
-    return new Promise((resolve2) => {
+    return new Promise((resolve3) => {
       const json = serializeMessage(message);
       if (this._stdout.write(json)) {
-        resolve2();
+        resolve3();
       } else {
-        this._stdout.once("drain", resolve2);
+        this._stdout.once("drain", resolve3);
       }
     });
   }
@@ -21618,10 +21618,19 @@ function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+// src/version.ts
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { existsSync as existsSync2, readFileSync, realpathSync as realpathSync2 } from "node:fs";
+import { dirname as dirname2, resolve as resolve2 } from "node:path";
+
+// package.json
+var version2 = "0.1.4";
+
 // src/cli-locator.ts
 import { accessSync, constants, existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
 function isExecutable(p) {
   try {
     accessSync(p, constants.X_OK);
@@ -21655,13 +21664,143 @@ function findTern(env = process.env, fresh = false) {
   if (env === process.env) cachedTern = result;
   return result;
 }
+function toLaunch(binPath) {
+  try {
+    const real = realpathSync(binPath);
+    const sibling = resolve(dirname(real), "..", "dist", "codebuddy-headless.js");
+    if (existsSync(sibling)) {
+      return { binPath: real, command: process.execPath, prefixArgs: [sibling] };
+    }
+    if (real.endsWith(".js") || real.endsWith(".mjs")) {
+      return { binPath: real, command: process.execPath, prefixArgs: [real] };
+    }
+    return { binPath: real, command: real, prefixArgs: [] };
+  } catch {
+    return { binPath, command: binPath, prefixArgs: [] };
+  }
+}
+var cachedCodebuddy;
+function findCodebuddy(env = process.env) {
+  if (cachedCodebuddy && env === process.env) return cachedCodebuddy;
+  const explicit = env.CODEBUDDY_CLI_PATH || env.CODEBUDDY_CODE_PATH;
+  if (explicit && existsSync(explicit)) {
+    const launch = toLaunch(explicit);
+    if (env === process.env) cachedCodebuddy = launch;
+    return launch;
+  }
+  const onPath = whichInPath("codebuddy", env);
+  if (onPath) {
+    const launch = toLaunch(onPath);
+    if (env === process.env) cachedCodebuddy = launch;
+    return launch;
+  }
+  try {
+    const shell = env.SHELL || "/bin/zsh";
+    const out = execFileSync(shell, ["-lc", "command -v codebuddy"], {
+      encoding: "utf8",
+      timeout: 4e3,
+      stdio: ["ignore", "pipe", "ignore"]
+    }).trim().split("\n").pop();
+    if (out && isExecutable(out.trim())) {
+      const launch = toLaunch(out.trim());
+      if (env === process.env) cachedCodebuddy = launch;
+      return launch;
+    }
+  } catch {
+  }
+  const nvmDir = join(homedir(), ".nvm", "versions", "node");
+  const nvmCandidates = [];
+  try {
+    for (const ver of readdirSync(nvmDir).sort().reverse()) {
+      nvmCandidates.push(join(nvmDir, ver, "bin", "codebuddy"));
+    }
+  } catch {
+  }
+  for (const p of [join(homedir(), ".local", "bin", "codebuddy"), "/usr/local/bin/codebuddy", "/opt/homebrew/bin/codebuddy", ...nvmCandidates]) {
+    if (isExecutable(p)) {
+      const launch = toLaunch(p);
+      if (env === process.env) cachedCodebuddy = launch;
+      return launch;
+    }
+  }
+  return { binPath: "codebuddy", command: "codebuddy", prefixArgs: [] };
+}
+
+// src/version.ts
+function deriveCodebuddyVersion(rawVersion) {
+  if (!rawVersion) return void 0;
+  const m = /(\d+)\.(\d+)\.(\d+)/.exec(rawVersion);
+  if (!m) return void 0;
+  return `${m[1]}.${m[2]}.${Number(m[3]) + 100}`;
+}
+var detectedCache = /* @__PURE__ */ new Map();
+function readPackageVersion(pkgJsonPath) {
+  try {
+    if (!existsSync2(pkgJsonPath)) return void 0;
+    const data = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
+    if (typeof data.name === "string" && data.name.includes("codebuddy") && typeof data.version === "string" && /\d+\.\d+\.\d+/.test(data.version)) {
+      return data.version;
+    }
+  } catch {
+  }
+  return void 0;
+}
+function detectCodebuddyVersion(launch, fresh = false) {
+  const resolved = launch ?? findCodebuddy();
+  const key = `${resolved.binPath}|${resolved.command}|${resolved.prefixArgs.join(" ")}`;
+  if (!fresh && detectedCache.has(key)) return detectedCache.get(key);
+  let found;
+  const candidates = /* @__PURE__ */ new Set();
+  try {
+    const real = existsSync2(resolved.binPath) ? realpathSync2(resolved.binPath) : resolved.binPath;
+    const dir = dirname2(real);
+    candidates.add(resolve2(dir, "..", "package.json"));
+    candidates.add(resolve2(dir, "package.json"));
+  } catch {
+  }
+  for (const arg of resolved.prefixArgs) {
+    if (/\.[cm]?js$/.test(arg)) {
+      candidates.add(resolve2(dirname2(arg), "..", "package.json"));
+      candidates.add(resolve2(dirname2(arg), "package.json"));
+    }
+  }
+  for (const p of candidates) {
+    const v = readPackageVersion(p);
+    if (v) {
+      found = v;
+      break;
+    }
+  }
+  if (!found) {
+    const attempts = [[resolved.binPath || "codebuddy", ["--version"]]];
+    if (resolved.command && (resolved.command !== resolved.binPath || resolved.prefixArgs.length)) {
+      attempts.push([resolved.command, [...resolved.prefixArgs, "--version"]]);
+    }
+    for (const [cmd, args] of attempts) {
+      try {
+        const out = execFileSync2(cmd, args, { encoding: "utf8", timeout: 4e3, stdio: ["ignore", "pipe", "ignore"] });
+        const m = /(\d+\.\d+\.\d+)/.exec(out);
+        if (m) {
+          found = m[0];
+          break;
+        }
+      } catch {
+      }
+    }
+  }
+  detectedCache.set(key, found);
+  return found;
+}
+function getCodebuddyDisplayVersion(launch, fresh = false) {
+  return deriveCodebuddyVersion(detectCodebuddyVersion(launch, fresh)) ?? version2;
+}
 
 // src/mcp-cli.ts
 import { execFile } from "node:child_process";
 function runTern(args, opts = {}) {
   const tern = findTern();
   const timeoutMs = opts.timeoutMs ?? 2e4;
-  const { promise, resolve: resolve2 } = Promise.withResolvers();
+  const { promise, resolve: resolve3 } = Promise.withResolvers();
   execFile(tern.binPath, args, {
     timeout: timeoutMs,
     maxBuffer: 16 * 1024 * 1024,
@@ -21672,7 +21811,7 @@ function runTern(args, opts = {}) {
     const code = errAny ? typeof errAny.code === "number" ? errAny.code : 1 : 0;
     const signal = errAny?.signal ?? null;
     const timedOut = Boolean(errAny && (errAny.killed || code === 124 || errAny.signal === "SIGTERM"));
-    resolve2({
+    resolve3({
       ok: !err,
       code,
       signal,
@@ -21715,7 +21854,7 @@ var viewSpecSchema = external_exports.union([external_exports.string(), viewChil
 // src/mcp-server.ts
 var SURFACE_HOST_SCRIPT = fileURLToPath(new URL("./surface-host.mjs", import.meta.url));
 function callSurfaceHost(socketPath, payload, timeoutMs) {
-  const { promise, resolve: resolve2 } = Promise.withResolvers();
+  const { promise, resolve: resolve3 } = Promise.withResolvers();
   const socket = net.createConnection(socketPath);
   let buf = "";
   let settled = false;
@@ -21724,7 +21863,7 @@ function callSurfaceHost(socketPath, payload, timeoutMs) {
     settled = true;
     clearTimeout(timer);
     socket.destroy();
-    resolve2(r);
+    resolve3(r);
   };
   const timer = setTimeout(() => finish({ ok: false, error: "surface-host timed out" }), timeoutMs);
   socket.setEncoding("utf8");
@@ -21825,7 +21964,7 @@ var SurfaceManager = class {
   }
 };
 function createTernMcpServer() {
-  const server = new McpServer({ name: "codebuddy-tern", version: "0.1.2" });
+  const server = new McpServer({ name: "codebuddy-tern", version: getCodebuddyDisplayVersion() });
   const surfaces = new SurfaceManager();
   const blockParam = (def) => external_exports.string().optional().describe(`Target Tern block: numeric id, @focused, title or program name${def ? ` (default ${def})` : ""}`);
   server.registerTool("context", {

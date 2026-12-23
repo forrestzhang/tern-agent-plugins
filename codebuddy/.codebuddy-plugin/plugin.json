@@ -1,6 +1,6 @@
 {
   "name": "tern",
-  "version": "0.1.2",
+  "version": "0.1.4",
   "description": "Native Tern integration for CodeBuddy: native ACP chat adapter (claude-agent-acp-style rich updates), TSP views, OSC 7501 status, and pane/session tools.",
   "author": {
     "name": "CodeBuddy Tern Contributors"

@@ -75,6 +75,10 @@ export class CodeBuddyStreamClient {
     return !this.closed && this.proc !== undefined && this.proc.exitCode === null;
   }
 
+  get pid(): number | undefined {
+    return this.proc?.pid;
+  }
+
   start(): void {
     if (this.proc || this.closed) return;
     const args = [...this.opts.prefixArgs];

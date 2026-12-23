@@ -79,7 +79,14 @@ for (const agent of agentDirs) {
   const pjPath = path.join(root, agent, '.codebuddy-plugin', 'plugin.json');
   const pkgPath = path.join(root, agent, 'package.json');
   const refPath = fs.existsSync(pjPath) ? pjPath : (fs.existsSync(pkgPath) ? pkgPath : null);
-  if (verMatch && refPath) {
+  if (agent === 'codebuddy' && verMatch) {
+    // CodeBuddy's plugin.toml version is auto-derived from CodeBuddy's own X.Y.Z -> X.Y.(Z+100)
+    // (synced by installers and session.start), so it intentionally differs from plugin.json's 0.1.x.
+    const parts = /^(\d+)\.(\d+)\.(\d+)$/.exec(verMatch[1]);
+    if (!parts || Number(parts[3]) < 100) {
+      errors.push(`codebuddy tern-plugin/plugin.toml version ${verMatch[1]} must be <codebuddy major>.<codebuddy minor>.<patch + 100 offset (>= 100)> so the patch stays distinct from CodeBuddy CLI patches`);
+    }
+  } else if (verMatch && refPath) {
     const refVer = JSON.parse(fs.readFileSync(refPath, 'utf8')).version;
     if (refVer && verMatch[1] !== refVer) {
       errors.push(`${agent} tern-plugin/plugin.toml version ${verMatch[1]} != ${path.relative(root, refPath)} version ${refVer}`);

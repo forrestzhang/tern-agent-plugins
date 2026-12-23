@@ -47,7 +47,7 @@ test('check.mjs passes on current repository versions', () => {
   assert.equal(r.status, 0, r.stderr);
 });
 
-test('check.mjs rejects package.json / plugin.toml version drift from plugin.json', () => {
+test('check.mjs rejects package.json version drift from plugin.json', () => {
   const dir = makeCheckTree((d) => {
     const pkgPath = path.join(d, 'codebuddy', 'package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
@@ -61,16 +61,32 @@ test('check.mjs rejects package.json / plugin.toml version drift from plugin.jso
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
 
-  const dir2 = makeCheckTree((d) => {
+test('codebuddy plugin.toml version is CodeBuddy-derived, independent of plugin.json, with distinct patch offset', () => {
+  // Independent from plugin.json (0.1.4) and different from repo default is fine as long as patch >= 100.
+  const okDir = makeCheckTree((d) => {
     const p = path.join(d, 'codebuddy', 'tern-plugin', 'plugin.toml');
-    fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace(/version = "[^"]+"/, 'version = "8.8.8"'));
+    fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace(/version = "[^"]+"/, 'version = "2.192.107"'));
   });
   try {
-    const r = runCheck(dir2);
-    assert.notEqual(r.status, 0);
-    assert.match(r.stderr, /tern-plugin\/plugin\.toml version 8\.8\.8/);
+    const r = runCheck(okDir);
+    assert.equal(r.status, 0, r.stderr);
   } finally {
-    fs.rmSync(dir2, { recursive: true, force: true });
+    fs.rmSync(okDir, { recursive: true, force: true });
+  }
+
+  // Raw CodeBuddy patch number (e.g. 2.191.6) must be rejected because patch < 100 is not distinct.
+  const badDir = makeCheckTree((d) => {
+    const p = path.join(d, 'codebuddy', 'tern-plugin', 'plugin.toml');
+    fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace(/version = "[^"]+"/, 'version = "2.191.6"'));
+  });
+  try {
+    const r = runCheck(badDir);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /tern-plugin\/plugin\.toml version 2\.191\.6/);
+    assert.match(r.stderr, /patch \+ 100/);
+  } finally {
+    fs.rmSync(badDir, { recursive: true, force: true });
   }
 });
