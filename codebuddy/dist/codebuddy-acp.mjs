@@ -15216,7 +15216,7 @@ var CodeBuddyStreamClient = class {
       "--verbose",
       "--include-partial-messages",
       "--permission-mode",
-      this.opts.permissionMode ?? "default"
+      this.opts.permissionMode ?? "auto"
     );
     if (this.opts.model) args.push("--model", this.opts.model);
     if (this.opts.effort) args.push("--effort", this.opts.effort);
@@ -15472,7 +15472,7 @@ import { existsSync as existsSync2, readFileSync, realpathSync as realpathSync2 
 import { dirname as dirname2, resolve as resolve2 } from "node:path";
 
 // package.json
-var version2 = "0.1.8";
+var version2 = "0.1.10";
 
 // src/version.ts
 function deriveCodebuddyVersion(rawVersion) {
@@ -16004,7 +16004,7 @@ var EFFORT_LABELS = {
   max: { name: "Max", description: "Maximum reasoning effort" }
 };
 var DEFAULT_MODES = {
-  currentModeId: "default",
+  currentModeId: "auto",
   availableModes: [
     { id: "default", name: "Always Ask", description: "Prompts for permission on first use of each tool" },
     { id: "acceptEdits", name: "Accept Edits", description: "Automatically accepts file edit permissions for the session" },
@@ -16241,6 +16241,7 @@ var CodebuddyAcpAgent = class {
   clientTerminalOutput = false;
   clientCompaction = false;
   clientNotices = false;
+  clientSubagents = false;
   contextSizeBySession = /* @__PURE__ */ new Map();
   disposed = false;
   constructor(conn, opts = {}) {
@@ -16261,6 +16262,7 @@ var CodebuddyAcpAgent = class {
     this.clientTerminalOutput = meta.terminal_output === true || meta.terminal_output_delta === true;
     this.clientCompaction = params.clientCapabilities?.session?.compaction != null;
     this.clientNotices = params.clientCapabilities?.session?.notices != null;
+    this.clientSubagents = params.clientCapabilities?.subagents != null;
     return {
       protocolVersion: PROTOCOL_VERSION,
       agentInfo: { name: "codebuddy-tern", title: "CodeBuddy (Tern)", version: getCodebuddyDisplayVersion(this.opts.cliLaunch) },
@@ -16475,7 +16477,7 @@ var CodebuddyAcpAgent = class {
         }
       };
     }
-    const mode = opts.initialMode ?? "default";
+    const mode = opts.initialMode ?? "auto";
     const { promise: cancelSignal, resolve: resolveCancel } = Promise.withResolvers();
     const cancelTrigger = () => resolveCancel(null);
     let state;
@@ -16493,7 +16495,7 @@ var CodebuddyAcpAgent = class {
       mcpServers,
       ...this.opts.extraEnv ? { env: this.opts.extraEnv } : {},
       onMessage: (msg) => {
-        void this.handleMessage(state, msg);
+        state.messageQueue = state.messageQueue.catch(() => void 0).then(() => this.handleMessage(state, msg)).catch(() => void 0);
       },
       onPermission: (req) => this.handlePermission(state, req),
       onElicitation: async () => ({ action: "cancel" }),
@@ -16509,6 +16511,9 @@ var CodebuddyAcpAgent = class {
     const client = new CodeBuddyStreamClient(clientOpts);
     state = {
       acpSessionId: opts.sessionId,
+      rootInitSessionId: void 0,
+      subagents: /* @__PURE__ */ new Map(),
+      toolSessionIds: /* @__PURE__ */ new Map(),
       cwd: opts.cwd,
       client,
       presenter,
@@ -16522,6 +16527,7 @@ var CodebuddyAcpAgent = class {
       replaying: opts.replay,
       disposed: false,
       turnQueue: Promise.resolve(),
+      messageQueue: Promise.resolve(),
       cancelSignal,
       cancelTrigger,
       streamedByMessage: /* @__PURE__ */ new Map(),
@@ -16716,32 +16722,38 @@ ${b.resource.text}
   async handleMessage(s, msg) {
     if (s.disposed) return;
     const type = msg.type;
+    const parentToolUseId = typeof msg.parent_tool_use_id === "string" && msg.parent_tool_use_id ? msg.parent_tool_use_id : void 0;
+    const isChildMessage = parentToolUseId !== void 0 && (type === "stream_event" || type === "assistant" || type === "user");
+    if (isChildMessage && (!this.clientSubagents || !s.subagents.has(parentToolUseId))) return;
+    const child = parentToolUseId ? s.subagents.get(parentToolUseId) : void 0;
+    const targetSessionId = child ? child.childSessionId : s.acpSessionId;
+    const streamScope = child ?? s;
     if (type === "stream_event" && isRecord2(msg.event)) {
       if (s.manualCompact) return;
       const ev = msg.event;
       if (ev.type === "message_start") {
         const inner = isRecord2(ev.message) ? ev.message : void 0;
         const mid = inner ? asString(inner.id) : void 0;
-        s.currentStreamMessageId = mid ?? randomUUID();
-        if (!s.streamedByMessage.has(s.currentStreamMessageId)) {
-          s.streamedByMessage.set(s.currentStreamMessageId, { text: "", thought: "" });
+        streamScope.currentStreamMessageId = mid ?? randomUUID();
+        if (!streamScope.streamedByMessage.has(streamScope.currentStreamMessageId)) {
+          streamScope.streamedByMessage.set(streamScope.currentStreamMessageId, { text: "", thought: "" });
         }
       } else if (ev.type === "content_block_delta" && isRecord2(ev.delta)) {
         const delta = ev.delta;
-        const mid = s.currentStreamMessageId ?? "current";
-        if (!s.streamedByMessage.has(mid)) s.streamedByMessage.set(mid, { text: "", thought: "" });
-        const track = s.streamedByMessage.get(mid);
+        const mid = streamScope.currentStreamMessageId ?? "current";
+        if (!streamScope.streamedByMessage.has(mid)) streamScope.streamedByMessage.set(mid, { text: "", thought: "" });
+        const track = streamScope.streamedByMessage.get(mid);
         if (!track) return;
         if (delta.type === "text_delta" && typeof delta.text === "string") {
           track.text += delta.text;
-          await this.notify(s.acpSessionId, {
+          await this.notify(targetSessionId, {
             sessionUpdate: "agent_message_chunk",
             content: { type: "text", text: delta.text },
             messageId: mid
           });
         } else if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
           track.thought += delta.thinking;
-          await this.notify(s.acpSessionId, {
+          await this.notify(targetSessionId, {
             sessionUpdate: "agent_thought_chunk",
             content: { type: "text", text: delta.thinking },
             messageId: mid
@@ -16754,8 +16766,8 @@ ${b.resource.text}
       if (s.manualCompact) return;
       const inner = msg.message;
       const mid = asString(inner.id) ?? randomUUID();
-      if (!s.streamedByMessage.has(mid)) s.streamedByMessage.set(mid, { text: "", thought: "" });
-      const track = s.streamedByMessage.get(mid) ?? { text: "", thought: "" };
+      if (!streamScope.streamedByMessage.has(mid)) streamScope.streamedByMessage.set(mid, { text: "", thought: "" });
+      const track = streamScope.streamedByMessage.get(mid) ?? { text: "", thought: "" };
       const content = Array.isArray(inner.content) ? inner.content : [];
       const textParts = [];
       const thoughtParts = [];
@@ -16772,7 +16784,7 @@ ${b.resource.text}
       if (fullText && fullText !== track.text) {
         const remainder = track.text && fullText.startsWith(track.text) ? fullText.slice(track.text.length) : track.text ? "" : fullText;
         if (remainder) {
-          await this.notify(s.acpSessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: remainder }, messageId: mid });
+          await this.notify(targetSessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: remainder }, messageId: mid });
         }
         track.text = fullText;
       }
@@ -16780,12 +16792,12 @@ ${b.resource.text}
       if (fullThought && fullThought !== track.thought) {
         const remainder = track.thought && fullThought.startsWith(track.thought) ? fullThought.slice(track.thought.length) : track.thought ? "" : fullThought;
         if (remainder) {
-          await this.notify(s.acpSessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: remainder }, messageId: mid });
+          await this.notify(targetSessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: remainder }, messageId: mid });
         }
         track.thought = fullThought;
       }
       for (const tu of toolUses) {
-        await this.emitToolCall(s, tu.id, tu.name, tu.input);
+        await this.emitToolCall(s, tu.id, tu.name, tu.input, targetSessionId);
       }
       return;
     }
@@ -16793,7 +16805,7 @@ ${b.resource.text}
       const content = isRecord2(msg.message) ? msg.message.content : void 0;
       const hasToolResult = Array.isArray(content) && content.some((b) => isRecord2(b) && b.type === "tool_result") || isRecord2(content) && content.type === "tool_result";
       if (hasToolResult) {
-        await this.emitToolResults(s, content, msg.tool_use_result);
+        await this.emitToolResults(s, content, msg.tool_use_result, targetSessionId);
         return;
       }
       if (s.replaying) {
@@ -16810,6 +16822,9 @@ ${b.resource.text}
     }
     if (type === "system") {
       if (msg.subtype === "init") {
+        const initSid = asString(msg.session_id);
+        if (s.rootInitSessionId && initSid && initSid !== s.rootInitSessionId) return;
+        s.rootInitSessionId ??= initSid ?? s.acpSessionId;
         debugLog("cli.system.init", { model: msg.model, permissionMode: msg.permissionMode, apiKeySource: msg.apiKeySource });
         const model = asString(msg.model);
         const mode = asString(msg.permissionMode);
@@ -16828,12 +16843,21 @@ ${b.resource.text}
         }
       } else if (msg.subtype === "task_notification" && typeof msg.tool_use_id === "string") {
         const status = msg.status === "failed" || msg.status === "stopped" ? "failed" : "completed";
-        await this.notify(s.acpSessionId, {
+        await this.notify(s.toolSessionIds.get(msg.tool_use_id) ?? s.acpSessionId, {
           sessionUpdate: "tool_call_update",
           toolCallId: msg.tool_use_id,
           status,
           content: [{ type: "content", content: { type: "text", text: asString(msg.summary) ?? "Background task finished" } }]
         });
+        const sub = s.subagents.get(msg.tool_use_id);
+        if (sub && sub.running) {
+          sub.running = false;
+          await this.notify(sub.parentSessionId, {
+            sessionUpdate: "subagent_update",
+            sessionId: sub.childSessionId,
+            state: { state: "idle", stopReason: status === "failed" ? "error" : msg.status === "stopped" ? "cancelled" : "end_turn" }
+          });
+        }
       } else if (msg.subtype === "compact_boundary") {
         await this.handleCompactBoundary(s, msg);
       } else if (msg.subtype === "hook_response" && s.manualCompact && msg.hook_event === "PreCompact") {
@@ -16922,7 +16946,7 @@ ${description}` }
     const reason = errors.length ? errors.join("\n") : asString(msg.result)?.trim() || manual.hookMessage || "Compaction did not run (session may be busy or history unchanged).";
     await this.emitCompactFallback(s, isError ? "error" : "warning", "Compaction not completed", reason);
   }
-  async emitToolResults(s, content, toolUseResult) {
+  async emitToolResults(s, content, toolUseResult, targetSessionId = s.acpSessionId) {
     const blocks = [];
     if (Array.isArray(content)) {
       for (const b of content) {
@@ -16937,24 +16961,34 @@ ${description}` }
       const tracked = s.presenter.getTool(b.id);
       if (tracked && isPlanTool(tracked.name)) {
         s.presenter.buildResult(b.id, b.content, b.isError, toolUseResult);
-        await this.notify(s.acpSessionId, { sessionUpdate: "plan", entries: s.presenter.taskPlanEntries() });
+        await this.notify(targetSessionId, { sessionUpdate: "plan", entries: s.presenter.taskPlanEntries() });
         continue;
       }
       const updates = s.presenter.buildResult(b.id, b.content, b.isError, toolUseResult);
       for (const u of updates) {
-        await this.notify(s.acpSessionId, { ...u, sessionUpdate: "tool_call_update" });
+        await this.notify(targetSessionId, { ...u, sessionUpdate: "tool_call_update" });
+      }
+      const sub = s.subagents.get(b.id);
+      if (sub && sub.running) {
+        sub.running = false;
+        await this.notify(sub.parentSessionId, {
+          sessionUpdate: "subagent_update",
+          sessionId: sub.childSessionId,
+          state: { state: "idle", stopReason: b.isError ? "error" : s.activeTurn?.cancelled ? "cancelled" : "end_turn" }
+        });
       }
     }
   }
-  async emitToolCall(s, id, name, input) {
+  async emitToolCall(s, id, name, input, targetSessionId = s.acpSessionId) {
+    s.toolSessionIds.set(id, targetSessionId);
     const built = await s.presenter.buildToolCall(id, name, input);
     if (built.kind === "plan") {
-      await this.notify(s.acpSessionId, { sessionUpdate: "plan", entries: built.planEntries ?? [] });
+      await this.notify(targetSessionId, { sessionUpdate: "plan", entries: built.planEntries ?? [] });
       return;
     }
     if (built.kind === "skip" || built.toolKind === void 0 || built.title === void 0) return;
     const meta = s.presenter.toolCallMeta(id, built);
-    await this.notify(s.acpSessionId, {
+    await this.notify(targetSessionId, {
       sessionUpdate: "tool_call",
       toolCallId: id,
       title: built.title,
@@ -16966,6 +17000,34 @@ ${description}` }
       rawInput: input,
       ...meta ? { _meta: meta } : {}
     });
+    if (this.clientSubagents && (name === "Agent" || name === "Task") && !s.subagents.has(id)) {
+      const childSessionId = randomUUID();
+      const subagentType = asString(input.subagent_type);
+      const prompt = asString(input.prompt) ?? "";
+      const title = asString(input.description) ?? subagentType ?? built.title;
+      s.subagents.set(id, {
+        childSessionId,
+        parentSessionId: targetSessionId,
+        running: true,
+        streamedByMessage: /* @__PURE__ */ new Map()
+      });
+      await this.notify(targetSessionId, {
+        sessionUpdate: "subagent_update",
+        sessionId: childSessionId,
+        title,
+        ...subagentType ? { description: subagentType } : {},
+        state: { state: "running" }
+      });
+      if (prompt.trim()) {
+        await this.notify(childSessionId, {
+          sessionUpdate: "session_message",
+          messageId: `${childSessionId}-task`,
+          senderSessionId: targetSessionId,
+          recipientSessionId: childSessionId,
+          content: [{ type: "text", text: prompt }]
+        });
+      }
+    }
   }
   emitUsage(s, msg) {
     const u = isRecord2(msg.usage) ? msg.usage : {};
@@ -17006,8 +17068,9 @@ ${description}` }
     if (this.isAlwaysAllowed(s, req.toolName, toolInput)) {
       return { allowed: true, updatedInput: toolInput };
     }
+    const permSessionId = (req.toolUseId ? s.toolSessionIds.get(req.toolUseId) : void 0) ?? s.acpSessionId;
     if (req.toolName === "AskUserQuestion") {
-      return this.handleAskUserQuestion(s, toolInput);
+      return this.handleAskUserQuestion(s, toolInput, permSessionId);
     }
     const built = await s.presenter.buildToolCall(req.toolUseId ?? randomUUID(), req.toolName, toolInput);
     const toolCallUpdate = {
@@ -17030,7 +17093,7 @@ ${description}` }
     ];
     const cancelPromise = s.cancelSignal;
     const requestPromise = this.conn.requestPermission({
-      sessionId: s.acpSessionId,
+      sessionId: permSessionId,
       toolCall: toolCallUpdate,
       options
     });
@@ -17076,7 +17139,7 @@ ${description}` }
     }
     if (!added) s.alwaysAllowRules.push({ toolName });
   }
-  async handleAskUserQuestion(s, input) {
+  async handleAskUserQuestion(s, input, sessionId = s.acpSessionId) {
     const questions = Array.isArray(input.questions) ? input.questions.filter(isRecord2) : [];
     if (!questions.length) return { allowed: false, reason: "No questions provided", interrupt: false };
     const answers = {};
@@ -17092,7 +17155,7 @@ ${description}` }
       permOptions.push({ optionId: "skip", name: "Skip question", kind: "reject_once" });
       const res = await Promise.race([
         this.conn.requestPermission({
-          sessionId: s.acpSessionId,
+          sessionId,
           toolCall: { toolCallId: `${s.acpSessionId}-q${qi}-${Date.now()}`, title: questionText, status: "pending" },
           options: permOptions
         }).then((r) => ({ r })),

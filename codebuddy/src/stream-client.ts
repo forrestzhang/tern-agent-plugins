@@ -87,7 +87,7 @@ export class CodeBuddyStreamClient {
       '--output-format=stream-json',
       '--verbose',
       '--include-partial-messages',
-      '--permission-mode', this.opts.permissionMode ?? 'default',
+      '--permission-mode', this.opts.permissionMode ?? 'auto',
     );
     if (this.opts.model) args.push('--model', this.opts.model);
     if (this.opts.effort) args.push('--effort', this.opts.effort);

@@ -67,6 +67,16 @@ function makeAgent() {
 
 const thoughtOpt = (configOptions) => configOptions.find((o) => o.id === 'thought_level');
 
+test('newSession defaults permission mode to auto (AI reviewer) so child permissions never block silently', async (t) => {
+  installStubs(t);
+  const { agent } = makeAgent();
+  const s = await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+  agent.dispose();
+
+  assert.equal(s.modes.currentModeId, 'auto');
+  assert.ok(s.modes.availableModes.some((m) => m.id === 'auto'), 'auto is an available mode id');
+});
+
 test('newSession exposes model-specific thought_level options and model _meta.effortOptions', async (t) => {
   installStubs(t);
   const { agent } = makeAgent();
@@ -368,4 +378,128 @@ test('available_commands includes local and plugin slash commands before first t
   assert.equal(afterNames.filter((n) => n === 'gsd-test').length, 1);
   assert.equal(afterInitPush.update.availableCommands.find((c) => c.name === 'gsd-test').description, 'Run GSD test');
   agent.dispose();
+});
+
+function subagentTurnScript(emit) {
+  emit({ type: 'system', subtype: 'init', session_id: 'root-sid', model: 'kimi-test', permissionMode: 'default', slash_commands: ['help'] });
+  emit({
+    type: 'assistant', session_id: 'root-sid', parent_tool_use_id: null,
+    message: { id: 'm_root_1', role: 'assistant', content: [{ type: 'tool_use', id: 'tu_agent_1', name: 'Agent', input: { description: 'Inspect config', subagent_type: 'Explore', prompt: 'Find all config files' } }] },
+  });
+  // CodeBuddy emits a separate system.init for the subagent process/context with its own session_id.
+  emit({ type: 'system', subtype: 'init', session_id: 'sub-cli-sid-1', model: 'subagent-other-model', permissionMode: 'default', slash_commands: ['compact'] });
+  emit({
+    type: 'stream_event', session_id: 'root-sid', parent_tool_use_id: 'tu_agent_1',
+    event: { type: 'message_start', message: { id: 'm_sub_1' } },
+  });
+  emit({
+    type: 'stream_event', session_id: 'root-sid', parent_tool_use_id: 'tu_agent_1',
+    event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'sub answer' } },
+  });
+  emit({
+    type: 'assistant', session_id: 'root-sid', parent_tool_use_id: 'tu_agent_1',
+    message: { id: 'm_sub_1', role: 'assistant', content: [{ type: 'tool_use', id: 'tu_inner_1', name: 'Bash', input: { command: 'ls config' } }] },
+  });
+  emit({
+    type: 'user', session_id: 'root-sid', parent_tool_use_id: 'tu_agent_1',
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_inner_1', content: [{ type: 'text', text: 'a.toml' }] }] },
+  });
+  emit({
+    type: 'user', session_id: 'root-sid', parent_tool_use_id: null,
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_agent_1', content: [{ type: 'text', text: 'sub answer\n\n[Agent ID: agent-123]' }] }] },
+  });
+  emit({ type: 'result', subtype: 'success', session_id: 'root-sid', is_error: false, result: 'done', usage: { input_tokens: 100, output_tokens: 10 } });
+}
+
+test('subagents: exposes Agent delegation as an ACP subagent session and routes child traffic to it', async (t) => {
+  let onPermission;
+  installStubs(t);
+  CodeBuddyStreamClient.prototype.sendUserMessage = function () {
+    onPermission = this.opts.onPermission;
+    queueMicrotask(() => subagentTurnScript(this.opts.onMessage));
+  };
+  const updates = [];
+  const permRequests = [];
+  const conn = {
+    sessionUpdate: async (p) => { updates.push(p); },
+    requestPermission: async (p) => { permRequests.push(p); return { outcome: { outcome: 'selected', optionId: 'allow_once' } }; },
+  };
+  const agent = new CodebuddyAcpAgent(conn, { ternMcpServerPath: undefined });
+  await agent.initialize({ protocolVersion: 1, clientCapabilities: { subagents: {} } });
+  const s = await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+  updates.length = 0;
+
+  const res = await agent.prompt({ sessionId: s.sessionId, prompt: [{ type: 'text', text: 'delegate' }] });
+  await flush();
+
+  const firstChildIdx = updates.findIndex((u) => u.update.sessionUpdate === 'subagent_update' && u.sessionId === s.sessionId);
+  assert.ok(firstChildIdx >= 0, 'emits subagent_update on parent session');
+  const announce = updates[firstChildIdx].update;
+  const childId = announce.sessionId;
+  assert.ok(childId && childId !== s.sessionId, 'child sessionId is distinct from parent');
+  assert.equal(announce.title, 'Inspect config');
+  assert.equal(announce.state?.state, 'running');
+
+  // Must announce before any child-addressed traffic.
+  const firstChildTrafficIdx = updates.findIndex((u) => u.sessionId === childId);
+  assert.ok(firstChildTrafficIdx > firstChildIdx, 'child announced before child-addressed updates');
+
+  const taskMsg = updates.find((u) => u.sessionId === childId && u.update.sessionUpdate === 'session_message');
+  assert.ok(taskMsg, 'emits delegated prompt as session_message in child transcript');
+  assert.equal(taskMsg.update.recipientSessionId, childId);
+  assert.equal(taskMsg.update.senderSessionId, s.sessionId);
+  assert.equal(taskMsg.update.content[0].text, 'Find all config files');
+
+  // Subagent streaming text and assistant text must not leak into the main transcript.
+  assert.ok(
+    !updates.some((u) => u.sessionId === s.sessionId && u.update.sessionUpdate === 'agent_message_chunk' && u.update.content.text.includes('sub answer')),
+    'subagent text does not leak into parent agent_message_chunk',
+  );
+  assert.ok(
+    updates.some((u) => u.sessionId === childId && u.update.sessionUpdate === 'agent_message_chunk' && u.update.content.text === 'sub answer'),
+    'subagent stream text is addressed to child session',
+  );
+
+  const innerCall = updates.find((u) => u.update.sessionUpdate === 'tool_call' && u.update.toolCallId === 'tu_inner_1');
+  assert.ok(innerCall && innerCall.sessionId === childId, 'child tool_call addressed to child session');
+  const innerUpdate = updates.find((u) => u.update.sessionUpdate === 'tool_call_update' && u.update.toolCallId === 'tu_inner_1');
+  assert.ok(innerUpdate && innerUpdate.sessionId === childId, 'child tool_call_update addressed to child session');
+
+  // Permission for a child tool routes to the child session (announcement already happened).
+  assert.equal(typeof onPermission, 'function');
+  const permRes = await onPermission({ toolName: 'Bash', input: { command: 'ls' }, toolUseId: 'tu_inner_1', suggestions: [] });
+  assert.equal(permRes.allowed, true);
+  assert.ok(permRequests.some((p) => p.sessionId === childId && p.toolCall.toolCallId === 'tu_inner_1'), 'child permission request addressed to child session');
+
+  // Subagent init must not overwrite root model or push subagent slash commands to root.
+  const modelPushes = updates.filter((u) => u.sessionId === s.sessionId && u.update.sessionUpdate === 'config_option_update')
+    .map((u) => u.update.configOptions.find((o) => o.id === 'model')?.currentValue).filter(Boolean);
+  assert.ok(!modelPushes.includes('subagent-other-model'), `root model not overwritten by subagent init: ${JSON.stringify(modelPushes)}`);
+
+  // Completion reported on parent association.
+  const idle = updates.filter((u) => u.sessionId === s.sessionId && u.update.sessionUpdate === 'subagent_update')
+    .find((u) => u.update.sessionId === childId && u.update.state?.state === 'idle');
+  assert.ok(idle, 'child subagent_update reports idle state on completion');
+  assert.equal(idle.update.state.stopReason, 'end_turn');
+  assert.equal(res.stopReason, 'end_turn');
+  agent.dispose();
+});
+
+test('subagents: never sends subagent updates to clients without subagents capability and keeps child text out of main stream', async (t) => {
+  installPromptScript(t, (emit) => subagentTurnScript(emit));
+  const { agent, updates } = makeAgent();
+  await agent.initialize({ protocolVersion: 1, clientCapabilities: {} });
+  const s = await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+  updates.length = 0;
+
+  await agent.prompt({ sessionId: s.sessionId, prompt: [{ type: 'text', text: 'delegate' }] });
+  await flush();
+  agent.dispose();
+
+  assert.ok(!updates.some((u) => u.update.sessionUpdate === 'subagent_update'), 'no subagent_update without client capability');
+  assert.ok(!updates.some((u) => u.update.sessionUpdate === 'session_message'), 'no session_message without client capability');
+  assert.ok(
+    !updates.some((u) => u.update.sessionUpdate === 'agent_message_chunk' && u.update.content.text.includes('sub answer')),
+    'subagent stream text not flattened into main transcript',
+  );
 });

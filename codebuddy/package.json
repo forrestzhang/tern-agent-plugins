@@ -1,6 +1,6 @@
 {
   "name": "codebuddy-tern",
-  "version": "0.1.8",
+  "version": "0.1.10",
   "private": true,
   "type": "module",
   "description": "CodeBuddy plugin and ACP adapter for native Tern integration: native agent chat, TSP views, OSC 7501 status, and pane control.",
