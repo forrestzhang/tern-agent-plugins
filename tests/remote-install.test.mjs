@@ -318,9 +318,8 @@ test('remote Hermes without --shell-hook never strips existing shell hooks on un
     assert.ok(st2.shellFiles.includes(path.join(sb.home, '.zshrc')));
     const u2 = sb.runUninstall('hermes');
     assert.equal(u2.status, 0, u2.stderr);
-    assert.ok(!fs.readFileSync(path.join(sb.home, '.zshrc'), 'utf8').includes('# >>> hermes-tern acp >>>'), 'recorded zshrc wrapper should be removed');
-    assert.ok(!fs.readFileSync(bashrc, 'utf8').includes('hermes() {'), 'recorded bashrc wrapper should be replaced and removed cleanly');
-    assert.ok(fs.readFileSync(bashrc, 'utf8').includes('# user bashrc'), 'user lines outside managed block preserved');
+    assert.equal(fs.readFileSync(path.join(sb.home, '.zshrc'), 'utf8'), 'export KEEP_ME=1\n', 'zshrc restored byte-for-byte');
+    assert.equal(fs.readFileSync(bashrc, 'utf8'), '# user bashrc\n', 'bashrc restored byte-for-byte');
   } finally {
     fs.rmSync(sb.dir, { recursive: true, force: true });
   }

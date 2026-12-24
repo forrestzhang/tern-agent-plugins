@@ -84,7 +84,8 @@ for (const rc of [...new Set(ownedShellFiles)]) {
   if (!fs.existsSync(rc)) continue;
   const body = fs.readFileSync(rc, 'utf8');
   if (!body.includes(begin)) continue;
-  fs.writeFileSync(rc, body.replace(new RegExp(`\\n?${begin}[\\s\\S]*?${end}\\n?`, 'g'), '\n').replace(/\n{3,}/g, '\n\n'));
+  const clean = body.replace(new RegExp(`\\n*${begin}[\\s\\S]*?${end}\\n*`, 'g'), '\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+/, '').replace(/\s+$/, '');
+  fs.writeFileSync(rc, clean ? `${clean}\n` : '');
   console.log(`[shell] Removed wrapper from ${rc}`);
 }
 
