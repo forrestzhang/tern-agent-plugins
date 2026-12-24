@@ -11,7 +11,6 @@ import {
   loadSettings,
   removeAgent,
   removeDefaultAgent,
-  resolveShellFiles,
   resolveTernBin,
   ternConfigDir,
   uninstallShellHook,
@@ -59,7 +58,8 @@ if (ternBin) {
   }
 }
 
-const shellFiles = [...new Set([...resolveShellFiles(), ...(state.shellFiles ?? [])])]
+// Only remove wrappers from rc files recorded when this install added them.
+const shellFiles = [...new Set(state.shellFiles ?? [])]
 const changed = uninstallShellHook(shellFiles)
 for (const file of changed) console.log(`[shell] Removed Tern-only hermes() wrapper from ${file}`)
 

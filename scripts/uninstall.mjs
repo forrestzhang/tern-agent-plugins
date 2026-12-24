@@ -55,9 +55,12 @@ const stateSpec = target === 'codebuddy'
   : { file: 'hermes-tern-install.json' };
 const settingsPath = path.join(configDir, 'settings.json');
 const statePath = path.join(configDir, stateSpec.file);
+let state = {};
+if (fs.existsSync(statePath)) {
+  try { state = JSON.parse(fs.readFileSync(statePath, 'utf8')) || {}; } catch { state = {}; }
+}
 if (fs.existsSync(settingsPath)) {
   const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-  const state = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, 'utf8')) : {};
   const rest = (Array.isArray(settings.agents?.custom) ? settings.agents.custom : []).filter((a) => !(a && a.id === target));
   if (state.previousCustomAgent) rest.push(state.previousCustomAgent);
   settings.agents = { ...(settings.agents || {}), custom: rest };
@@ -73,7 +76,11 @@ try { fs.unlinkSync(statePath); } catch { /* none */ }
 
 const begin = `# >>> ${target}-tern acp >>>`;
 const end = `# <<< ${target}-tern acp <<<`;
-for (const rc of [path.join(HOME, '.zshrc'), path.join(HOME, '.bashrc')]) {
+// Only clean shell files this install recorded in state.shellFiles; never strip
+// wrappers that another install (or the user) placed in rc files.
+const ownedShellFiles = Array.isArray(state.shellFiles) ? state.shellFiles : [];
+for (const rc of [...new Set(ownedShellFiles)]) {
+  if (typeof rc !== 'string' || !rc.startsWith(HOME + path.sep)) continue;
   if (!fs.existsSync(rc)) continue;
   const body = fs.readFileSync(rc, 'utf8');
   if (!body.includes(begin)) continue;

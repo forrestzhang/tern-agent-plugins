@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const installer = path.join(root, 'scripts', 'install.mjs');
+const uninstaller = path.join(root, 'scripts', 'uninstall.mjs');
 
 function writeStub(binDir, name, scriptBody) {
   const p = path.join(binDir, name);
@@ -106,10 +107,11 @@ process.exit(0);
   };
 
   const runInstall = (target, extraArgs = []) => spawnSync(process.execPath, [installer, target, ...extraArgs], { env, encoding: 'utf8', timeout: 20000 });
+  const runUninstall = (target, extraArgs = []) => spawnSync(process.execPath, [uninstaller, target, '--remote', ...extraArgs], { env, encoding: 'utf8', timeout: 20000 });
   const readSettings = () => JSON.parse(fs.readFileSync(path.join(ternCfg, 'settings.json'), 'utf8'));
   const readCalls = () => (fs.existsSync(callsLog) ? fs.readFileSync(callsLog, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 
-  return { dir, ternCfg, cbCfg, home, runInstall, readSettings, readCalls };
+  return { dir, ternCfg, cbCfg, home, runInstall, runUninstall, readSettings, readCalls };
 }
 
 test('remote CodeBuddy install registers the freshly cached adapter and installs Tern plugin', () => {
@@ -287,6 +289,38 @@ process.exit(0);
     assert.equal(h.args[1], '-B');
     assert.ok(h.args[3].includes('runpy.run_path('), 'bridge run_path should be spliced');
     assert.ok(h.args[3].includes(path.join(plugDir, 'acp_bridge.py')), 'bridge path should point at installed plugin copy');
+  } finally {
+    fs.rmSync(sb.dir, { recursive: true, force: true });
+  }
+});
+
+test('remote Hermes without --shell-hook never strips existing shell hooks on uninstall; --shell-hook uninstall cleans only recorded rc files', () => {
+  const sb = makeSandbox();
+  try {
+    const bashrc = path.join(sb.home, '.bashrc');
+    const foreignBlock = '\n# >>> hermes-tern acp >>>\nhermes() { command "/other/place/tern" acp hermes; }\n# <<< hermes-tern acp <<<\n';
+    fs.writeFileSync(bashrc, '# user bashrc\n' + foreignBlock);
+
+    // 1. Install without --shell-hook, then uninstall: pre-existing hook must survive untouched.
+    const r1 = sb.runInstall('hermes', ['--from-github', 'acme/plugins', '--skip-check']);
+    assert.equal(r1.status, 0, r1.stderr);
+    const st1 = JSON.parse(fs.readFileSync(path.join(sb.ternCfg, 'hermes-tern-install.json'), 'utf8'));
+    assert.deepEqual(st1.shellFiles, []);
+    const u1 = sb.runUninstall('hermes');
+    assert.equal(u1.status, 0, u1.stderr);
+    assert.equal(fs.readFileSync(bashrc, 'utf8'), '# user bashrc\n' + foreignBlock, 'uninstall without --shell-hook must not touch pre-existing hook');
+
+    // 2. Install with --shell-hook: recorded files get cleaned, and state.shellFiles is persisted.
+    const r2 = sb.runInstall('hermes', ['--from-github', 'acme/plugins', '--skip-check', '--shell-hook']);
+    assert.equal(r2.status, 0, r2.stderr);
+    const st2 = JSON.parse(fs.readFileSync(path.join(sb.ternCfg, 'hermes-tern-install.json'), 'utf8'));
+    assert.ok(st2.shellFiles.includes(bashrc), `state.shellFiles should record bashrc: ${JSON.stringify(st2.shellFiles)}`);
+    assert.ok(st2.shellFiles.includes(path.join(sb.home, '.zshrc')));
+    const u2 = sb.runUninstall('hermes');
+    assert.equal(u2.status, 0, u2.stderr);
+    assert.ok(!fs.readFileSync(path.join(sb.home, '.zshrc'), 'utf8').includes('# >>> hermes-tern acp >>>'), 'recorded zshrc wrapper should be removed');
+    assert.ok(!fs.readFileSync(bashrc, 'utf8').includes('hermes() {'), 'recorded bashrc wrapper should be replaced and removed cleanly');
+    assert.ok(fs.readFileSync(bashrc, 'utf8').includes('# user bashrc'), 'user lines outside managed block preserved');
   } finally {
     fs.rmSync(sb.dir, { recursive: true, force: true });
   }

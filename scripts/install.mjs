@@ -210,12 +210,15 @@ codebuddy() {
   fi
 }
 ${SHELL_END}`;
+  const changed = [];
   for (const rc of [path.join(HOME, '.zshrc'), path.join(HOME, '.bashrc')]) {
     if (fs.existsSync(rc)) {
       upsertShellHook(rc, block);
+      changed.push(rc);
       console.log(`[shell] Added ${target} wrapper to ${rc}`);
     }
   }
+  return changed;
 }
 
 // State written in the exact schema each sub-plugin's uninstaller expects.
@@ -373,12 +376,17 @@ nextCustom.push(entry);
 settings.agents = { ...(settings.agents || {}), custom: nextCustom };
 if (hermesAgentCmd) settings.agent_command = hermesAgentCmd;
 fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + '\n');
+
+if (shellHook) {
+  const added = applyShellHook();
+  const known = Array.isArray(prior.shellFiles) ? prior.shellFiles : [];
+  prior.shellFiles = [...new Set([...known, ...added])];
+}
 fs.writeFileSync(statePath, JSON.stringify(prior, null, 2) + '\n');
+
 // Reload running Tern settings so its in-memory model includes agents.custom (prevents Settings UI saves from clobbering it).
 run(ternBin, ['ctl', 'plugins', 'run', 'reload_config'], { quiet: true, allowFail: true });
 console.log(`[tern] Registered custom agent "${entry.id}" in ${settingsPath}`);
-
-if (shellHook) applyShellHook();
 
 console.log(`
 Ready! Open Tern and try:
