@@ -1,39 +1,41 @@
-# CodeBuddy × Tern 原生集成插件
+# CodeBuddy × Tern Native Integration Plugin
 
-> 本目录是 [Tern Agent Plugins monorepo](../README.md) 的 CodeBuddy 子包。仓库根级安装文档见 [docs/installation.md](../docs/installation.md)，仓库结构与维护规范见 [docs/monorepo.md](../docs/monorepo.md)。
+> **Chinese version: [`README.zh-CN.md`](./README.zh-CN.md)**
 
-让 **CodeBuddy 在 [Tern](https://docs.stencil.so/tern/) 里像已有的原生 coding agent（omp / Claude Code / Codex）一样工作**：原生聊天界面、思考折叠、工具卡片、可点击文件行号、Diff 预览、实时终端输出、原生权限审批卡、模型/权限选择器、上下文用量环、原生会话恢复，以及 Tern 窗格编排和 TSP 原生视图。
+> This directory is the CodeBuddy subpackage of the [Tern Agent Plugins monorepo](../README.md). For repository-level installation instructions, see [docs/installation.md](../docs/installation.md); for repository structure and maintenance guidelines, see [docs/monorepo.md](../docs/monorepo.md).
 
-## 实际效果（真实 `codebuddy` 后端 + Tern 原生渲染）
+Make **CodeBuddy work inside [Tern](https://docs.stencil.so/tern/) just like existing native coding agents (omp / Claude Code / Codex)**: native chat UI, collapsible thinking, tool cards, clickable file line numbers, diff previews, live terminal output, native permission approval cards, model/permission selectors, context usage ring, native session resume, plus Tern pane orchestration and TSP native views.
 
-| 原生欢迎与输入框 | 原生权限审批卡 |
+## What It Looks Like (Real `codebuddy` Backend + Tern Native Rendering)
+
+| Native welcome and input box | Native permission approval card |
 | --- | --- |
-| ![原生欢迎界面](docs/screenshots/01-native-welcome.png) | ![权限审批卡](docs/screenshots/02-native-permission.png) |
+| ![Native welcome screen](docs/screenshots/01-native-welcome.png) | ![Permission approval card](docs/screenshots/02-native-permission.png) |
 
-| 完成态：Worked for 折叠、Diff 统计与上下文环 | TSP 原生 Canvas 视图 |
+| Completed state: Worked for collapse, diff stats, and context ring | TSP native Canvas view |
 | --- | --- |
-| ![完成态对话](docs/screenshots/03-native-completed.png) | ![TSP 原生视图](docs/screenshots/04-tsp-canvas.png) |
+| ![Completed conversation](docs/screenshots/03-native-completed.png) | ![TSP native view](docs/screenshots/04-tsp-canvas.png) |
 
-## 为什么不只是直接跑 `codebuddy --acp` 或 TUI
+## Why Not Just Run `codebuddy --acp` or the TUI Directly
 
-实测 Tern 自带 ACP 通道 + CodeBuddy 内置 `codebuddy --acp` 有两个影响体验的问题：
+In practice, Tern's built-in ACP channel combined with CodeBuddy's built-in `codebuddy --acp` has two experience-impacting issues:
 
-1. `codebuddy --acp` 即使在本地已有登录凭据时也返回非空 `authMethods`，Tern 因此先弹出登录选择页；绕过登录后默认模型还可能收到 `Authentication required`。
-2. 其内置 ACP 工具调用多为文本/泛型卡片，未充分发挥 Tern 的原生 Diff、`tool` 步骤、终端和 Plan 渲染。
+1. `codebuddy --acp` returns a non-empty `authMethods` even when local login credentials already exist, so Tern pops up a login selection page first; after bypassing login, the default model may still return `Authentication required`.
+2. Its built-in ACP tool calls mostly use text/generic cards and do not fully leverage Tern's native Diff, `tool` steps, terminal, and Plan rendering.
 
-本项目的适配器 **`codebuddy-tern`** 参考 Tern 官方使用的 [`@agentclientprotocol/claude-agent-acp`](https://www.npmjs.com/package/@agentclientprotocol/claude-agent-acp) 架构（以 Agent SDK 事件流做高质量 ACP 映射，而不是透传薄 CLI 输出）：
+This project's adapter, **`codebuddy-tern`**, follows the architecture of [`@agentclientprotocol/claude-agent-acp`](https://www.npmjs.com/package/@agentclientprotocol/claude-agent-acp) officially used by Tern (mapping high-quality ACP from the Agent SDK event stream rather than pass-through thin CLI output):
 
-- 直接通过 CodeBuddy 的 **stream-json 控制协议**（`--input-format=stream-json --output-format=stream-json --include-partial-messages`）驱动本机已登录的 `codebuddy` CLI，复用 `~/.codebuddy` 凭据、模型、技能、插件与 MCP 配置；`authMethods: []` 不弹多余登录页。
-- **流式消息与思考**：`text_delta` / `thinking_delta` 实时映射为 `agent_message_chunk` / `agent_thought_chunk`，去重合并后的 `assistant` 消息。
-- **原生工具卡片**：按工具类型给出 `kind`、`title`、`locations`（`path` + 行号，可点击跳转）；`Edit` / `MultiEdit` / `Write` 生成真实 ACP `diff` 内容块（执行前读取原文件计算修改后内容）。
-- **原生终端输出**：当客户端声明 `_meta.terminal_output`（Tern 已声明）时，Bash 工具以 `_meta.terminal_info` + `terminal_output` + `terminal_exit` 渲染为内嵌终端，自动剥掉 CodeBuddy 文本包装的 `Stdout:/Stderr:/Exit Code:` 头。
-- **原生权限审批**：拦截 `can_use_tool` 控制请求并转成 ACP `session/request_permission`，审批卡里带命令或 Diff 预览，支持 `Allow` / `Always allow`（会话内规则匹配）/ `Reject`；`ExitPlanMode` 映射为计划审批卡；`AskUserQuestion` 映射为逐项问答选择。
-- **Plan 列表**：`TodoWrite` / `TaskCreate` / `TaskUpdate` 映射为 ACP `plan` 清单而非冗长 JSON 工具卡。
-- **模型、模式、斜杠命令与上下文环**：完整 23 个模型 `configOptions`（`category: model`）+ `modes`（权限模式）+ `available_commands_update`（来自 CodeBuddy 的 150+ 斜杠命令）+ `usage_update`（精确 `contextUsed` 与 `contextWindow`）。
-- **会话持久化**：`session/list`（读取本地 `~/.codebuddy/projects` 会话索引）、`session/load`（回放历史并续聊）、`session/resume`、`session/fork`、`session/close`，适配器进程重启后也能继续对话。
-- **自动挂载 Tern MCP 工具**：原生 ACP 会话默认注入 `tern` MCP 服务（工具名形如 `mcp__tern__split`、`mcp__tern__open_files`、`mcp__tern__show`），可用环境变量 `CODEBUDDY_TERN_MCP=0` 关闭。
+- Drives the locally logged-in `codebuddy` CLI directly via CodeBuddy's **stream-json control protocol** (`--input-format=stream-json --output-format=stream-json --include-partial-messages`), reusing `~/.codebuddy` credentials, models, skills, plugins, and MCP configuration; `authMethods: []` avoids extra login pages.
+- **Streaming messages and thinking**: `text_delta` / `thinking_delta` map in real time to `agent_message_chunk` / `agent_thought_chunk`, with deduplication of merged `assistant` messages.
+- **Native tool cards**: provides `kind`, `title`, and `locations` (`path` + line number, clickable to jump) per tool type; `Edit` / `MultiEdit` / `Write` produce real ACP `diff` content blocks (reading the original file before execution to compute the modified content).
+- **Native terminal output**: when the client declares `_meta.terminal_output` (Tern does), Bash tools render as embedded terminals via `_meta.terminal_info` + `terminal_output` + `terminal_exit`, automatically stripping CodeBuddy's text wrapper headers `Stdout:/Stderr:/Exit Code:`.
+- **Native permission approvals**: intercepts `can_use_tool` control requests and converts them into ACP `session/request_permission`, with command or diff previews in the approval card, supporting `Allow` / `Always allow` (session-scoped rule matching) / `Reject`; `ExitPlanMode` maps to a plan approval card; `AskUserQuestion` maps to per-question multiple-choice prompts.
+- **Plan lists**: `TodoWrite` / `TaskCreate` / `TaskUpdate` map to ACP `plan` entries rather than verbose JSON tool cards.
+- **Models, modes, slash commands, and context ring**: full 23-model `configOptions` (`category: model`) + `modes` (permission modes) + `available_commands_update` (150+ slash commands from CodeBuddy) + `usage_update` (exact `contextUsed` and `contextWindow`).
+- **Session persistence**: `session/list` (reads the local `~/.codebuddy/projects` session index), `session/load` (replays history and continues chatting), `session/resume`, `session/fork`, and `session/close` allow conversations to continue even after the adapter process restarts.
+- **Automatic Tern MCP tool mounting**: native ACP sessions inject the `tern` MCP server by default (tool names like `mcp__tern__split`, `mcp__tern__open_files`, `mcp__tern__show`); set environment variable `CODEBUDDY_TERN_MCP=0` to disable.
 
-## 目录组成（全部位于本 `codebuddy/` 目录内）
+## Directory Layout (All Inside This `codebuddy/` Directory)
 
 ```text
 .codebuddy-plugin/
@@ -64,9 +66,9 @@ dist/                  # esbuild 打包产物（自包含，无运行时 npm 依
 tests/                 # Node 单测与 CodeBuddy Mod 测试源
 ```
 
-## 安装
+## Installation
 
-前置条件：已安装 Tern（macOS/Linux/Windows）和 CodeBuddy Code CLI（`codebuddy`），并完成 CodeBuddy 本机登录；构建需要 Node.js ≥ 20（已在 Node 24 验证）。
+Prerequisites: Tern (macOS/Linux/Windows) and the CodeBuddy Code CLI (`codebuddy`) are installed, and you have completed local CodeBuddy login; building requires Node.js ≥ 20 (verified on Node 24).
 
 ```sh
 cd codebuddy
@@ -74,65 +76,65 @@ npm install
 npm run setup          # 等价于 node scripts/install.mjs
 ```
 
-`scripts/install.mjs` 会依次做四件事（全部可逆，改配置前先备份）：
+`scripts/install.mjs` performs four steps in sequence (all reversible, backing up before changing configuration):
 
-1. 用 esbuild 构建 `dist/codebuddy-acp.mjs`、`dist/mcp-server.mjs`、`dist/surface-host.mjs`（单文件自包含，运行不需要 `node_modules`）。
-2. 在 Tern `settings.json` 的 `agents.custom` 中注册 `id = "codebuddy"`（`command` 为当前 `node` 绝对路径，`args` 指向适配器；原配置备份为 `settings.json.codebuddy-tern.bak`，安装状态记录于 `codebuddy-tern-install.json`，供卸载精确恢复）。
-3. 执行 `tern plugin link <本目录>/tern-plugin` 链接 Tern 伴侣插件。
-4. 通过 CodeBuddy 官方本地市场安装插件：`codebuddy plugin marketplace add <本目录>` → `codebuddy plugin install tern@codebuddy-tern`（默认 `--scope user`，可用 `npm run setup -- --scope project` 指定作用域；重复运行会刷新市场并尝试 `plugin update`）。
+1. Builds `dist/codebuddy-acp.mjs`, `dist/mcp-server.mjs`, and `dist/surface-host.mjs` with esbuild (single self-contained files that do not need `node_modules` at runtime).
+2. Registers `id = "codebuddy"` in `agents.custom` of Tern's `settings.json` (`command` is the absolute path to the current `node`, `args` points to the adapter; the original config is backed up as `settings.json.codebuddy-tern.bak`, and installation state is recorded in `codebuddy-tern-install.json` for precise restoration on uninstall).
+3. Runs `tern plugin link <this directory>/tern-plugin` to link the Tern companion plugin.
+4. Installs the plugin via CodeBuddy's official local marketplace: `codebuddy plugin marketplace add <this directory>` → `codebuddy plugin install tern@codebuddy-tern` (default `--scope user`; specify scope with `npm run setup -- --scope project`; re-running refreshes the marketplace and tries `plugin update`).
 
-可选参数：
+Optional flags:
 
-- `--shell-hook`：在 `~/.zshrc` / `~/.bashrc` 写入带 `# >>> codebuddy-tern acp >>>` 标记的 `codebuddy` shell 包装函数。开启后，在 Tern shell 里直接输入 `codebuddy` 也会像 `claude`/`codex` 一样打开 Tern 原生 ACP 聊天；以下场景自动回落到真正的 CLI：`command codebuddy` 显式绕过、`CODEBUDDY_TERN_TUI=1`、`--version`/`--help`、`-p`/`--print`、`--acp`。
-- `--skip-codebuddy`：只配置 Tern 侧，不动 CodeBuddy 插件安装。
-- `--skip-build`：跳过构建。
+- `--shell-hook`: writes a `codebuddy` shell wrapper function marked with `# >>> codebuddy-tern acp >>>` into `~/.zshrc` / `~/.bashrc`. Once enabled, typing `codebuddy` directly inside a Tern shell also opens a Tern native ACP chat just like `claude`/`codex`; it automatically falls back to the real CLI in these cases: explicit bypass via `command codebuddy`, `CODEBUDDY_TERN_TUI=1`, `--version`/`--help`, `-p`/`--print`, and `--acp`.
+- `--skip-codebuddy`: configures only the Tern side without touching CodeBuddy plugin installation.
+- `--skip-build`: skips the build.
 
-### 开发模式免安装（实时改动）
+### Install-Free Development Mode (Live Changes)
 
 ```sh
 codebuddy --plugin-dir /path/to/codebuddy
 ```
 
-修改源码后运行 `npm run build`，然后在 CodeBuddy 内执行 `/reload-plugins`；注意市场安装后的插件会物化到 `~/.codebuddy/plugins/cache/...` 不可变缓存，改代码后需重新运行 `npm run setup`（或升 `version` 后 `plugin update`）才能同步到缓存，开发时优先用 `--plugin-dir`。
+After modifying source code, run `npm run build` and then run `/reload-plugins` inside CodeBuddy; note that marketplace-installed plugins materialize into the immutable cache at `~/.codebuddy/plugins/cache/...`, so after changing code you must re-run `npm run setup` (or bump `version` and run `plugin update`) to sync into the cache—prefer `--plugin-dir` during development.
 
-### 卸载
+### Uninstall
 
 ```sh
 npm run uninstall                # 解除 Tern 插件链接、移除自定义 agent 与 shell 包装并恢复先前配置
 node scripts/uninstall.mjs --codebuddy   # 额外卸载 CodeBuddy 侧的 tern@codebuddy-tern 插件
 ```
 
-## 使用方式
+## Usage
 
-### 1. 在 Tern 中原生使用 CodeBuddy（推荐，对标 Claude / omp）
+### 1. Use CodeBuddy Natively in Tern (Recommended, Comparable to Claude / omp)
 
-安装并链接后，Tern 里立即获得：
+Once installed and linked, Tern immediately gains:
 
-| 入口 | 行为 |
+| Entry point | Behavior |
 | --- | --- |
-| 命令面板 `New CodeBuddy Chat` | 新标签页打开 CodeBuddy 原生 ACP 聊天 |
-| `CodeBuddy Chat in Split` | 在当前窗格右侧分屏打开原生聊天 |
-| `Ask CodeBuddy…` / `Ask CodeBuddy in Split…` | 先弹出 Tern 输入框收集问题，再带 `--prompt` 打开聊天 |
-| `Continue Last CodeBuddy Chat` | `tern acp codebuddy --continue` 继续最近会话 |
-| `Resume CodeBuddy Session…` | `tern acp codebuddy --sessions` 打开 Tern 原生会话选择器（走我们的 `session/list`） |
-| `CodeBuddy Terminal UI (TUI)` | `tern plain codebuddy` 打开经典终端 TUI（同时享受 OSC 7501 状态桥） |
-| Shell 命令 | `tern acp codebuddy [--prompt "…"] [--model hy4flash-free] [--effort high] [--resume <id>]` |
+| Command palette `New CodeBuddy Chat` | Opens a CodeBuddy native ACP chat in a new tab |
+| `CodeBuddy Chat in Split` | Opens a native chat in a split to the right of the current pane |
+| `Ask CodeBuddy…` / `Ask CodeBuddy in Split…` | Pops up a Tern input box to collect a prompt first, then opens chat with `--prompt` |
+| `Continue Last CodeBuddy Chat` | `tern acp codebuddy --continue` continues the most recent session |
+| `Resume CodeBuddy Session…` | `tern acp codebuddy --sessions` opens Tern's native session picker (using our `session/list`) |
+| `CodeBuddy Terminal UI (TUI)` | `tern plain codebuddy` opens the classic terminal TUI (also benefiting from the OSC 7501 status bridge) |
+| Shell command | `tern acp codebuddy [--prompt "…"] [--model hy4flash-free] [--effort high] [--resume <id>]` |
 
-Tern 侧可直接在 Settings › Agents › Default 选择自定义 agent `CodeBuddy`，这样 `⇧⌘A`（New agent block）、Workplane 和 Send selection to agent 默认就跑 CodeBuddy。
+On the Tern side, you can directly choose the custom agent `CodeBuddy` under Settings › Agents › Default, so that `⇧⌘A` (New agent block), Workplane, and Send selection to agent run CodeBuddy by default.
 
-### 2. CodeBuddy 插件能力（终端 TUI 或 Agent 内使用）
+### 2. CodeBuddy Plugin Capabilities (Inside Terminal TUI or Agent)
 
-- **Slash 命令**：`/tern:split <命令>`、`/tern:open <文件:行号>`、`/tern:show <内容>`、`/tern:agents`。
-- **Skill**：`tern`（模型在涉及 Tern 分屏、原生块、TSP 视图时自动参考）。
-- **MCP 工具**（插件名为 `tern`、服务名为 `tern` 时工具名形如 `mcp__plugin_tern_tern__*`）：
-  `context`、`open_files`、`split`、`new_tab`、`run_command`、`send_input`、`capture`、`wait`、`focus`、`close`、`rename`、`list_agents`、`wait_agent`、`show`。
-- **Mod 原生状态桥（OSC 7501 Program Status）**：当 CodeBuddy **终端 TUI 以交互模式运行在 Tern 终端窗格内**时：
-  - `session.start` → `idle`，`turn.start` → `working`（附提示词摘要），权限请求期间 → `blocked`（`kind=permission`），权限结束后恢复 `working`，回合结束 → `done` / `error`，中断 → `idle`。
-  - 序列写到 `/dev/tty`（不经过 stdout，绝不污染 ACP 或非交互输出）；`TERM_PROGRAM` 非 `tern` 或非交互终端时完全不激活。Tern 借此显示标签状态、进度条、收件箱提醒，并在忙碌时阻止误关窗格。
-  - 自动把 `EDITOR` / `VISUAL` / `GIT_EDITOR` 设为插件的 `bin/cb-tern-editor`（`tern open --wait`），git commit / 外部编辑器直接进 Tern 原生文件块。
-  - 可在 CodeBuddy `pluginConfigs` / `userConfig` 关闭：`statusReports: false` 或 `nativeEditor: false`。
+- **Slash commands**: `/tern:split <command>`, `/tern:open <file:line>`, `/tern:show <content>`, `/tern:agents`.
+- **Skill**: `tern` (automatically consulted by the model when working with Tern splits, native blocks, and TSP views).
+- **MCP tools** (when plugin name is `tern` and server name is `tern`, tool names look like `mcp__plugin_tern_tern__*`):
+  `context`, `open_files`, `split`, `new_tab`, `run_command`, `send_input`, `capture`, `wait`, `focus`, `close`, `rename`, `list_agents`, `wait_agent`, `show`.
+- **Mod native status bridge (OSC 7501 Program Status)**: when the CodeBuddy **terminal TUI runs interactively inside a Tern terminal pane**:
+  - `session.start` → `idle`, `turn.start` → `working` (with prompt summary), during permission requests → `blocked` (`kind=permission`), back to `working` after permission finishes, turn end → `done` / `error`, interruption → `idle`.
+  - Sequences are written to `/dev/tty` (not stdout, never polluting ACP or non-interactive output); completely inactive when `TERM_PROGRAM` is not `tern` or the terminal is non-interactive. Tern uses this to show tab status, progress bars, inbox notifications, and prevent accidental pane closing while busy.
+  - Automatically sets `EDITOR` / `VISUAL` / `GIT_EDITOR` to the plugin's `bin/cb-tern-editor` (`tern open --wait`), routing git commits / external editors straight into Tern native file blocks.
+  - Can be disabled in CodeBuddy `pluginConfigs` / `userConfig`: `statusReports: false` or `nativeEditor: false`.
 
-## 测试与验证
+## Testing and Verification
 
 ```sh
 cd codebuddy
@@ -141,22 +143,22 @@ npm run validate       # codebuddy plugin validate（plugin.json + marketplace.j
 npm test               # 一键跑全部 5 套自动化测试
 ```
 
-`npm test` 包含：
+`npm test` includes:
 
-1. `test:unit`：13 个 Node 单元测试（OSC 7501 编码与协议限制、base64、工具 Diff/终端/plan 映射、TSP 属性归一化与 `plain` 回退、stream-json 双向控制协议假子进程测试）。
-2. `test:mod`：用官方 `codebuddy plugin test` 在隔离临时目录运行 4 个 Mod 测试（验证沙箱兼容、Tern 内外分支、`idle → working → blocked → working → done` 状态序列、`aborted/error` 分支、`userConfig` 开关）。
-3. `test:mcp`：通过 stdio JSON-RPC 对打包后的 MCP 服务做真实握手、`tools/list`（校验 14 个工具）和 `context` 调用。
-4. `test:tern`：启动隔离无头 `tern serve` 加载 `tern-plugin`，断言调色板 7 个命令齐全，并执行 `plugin.codebuddy.chat` 动作验证其打开原生 CodeBuddy 聊天界面（绝不触碰用户已有窗口）。
+1. `test:unit`: 13 Node unit tests (OSC 7501 encoding and protocol limits, base64, tool Diff/terminal/plan mapping, TSP attribute normalization and `plain` fallback, fake-subprocess tests for the bidirectional stream-json control protocol).
+2. `test:mod`: runs 4 Mod tests via official `codebuddy plugin test` in an isolated temp directory (verifying sandbox compatibility, inside/outside Tern branches, `idle → working → blocked → working → done` status sequences, `aborted/error` branches, `userConfig` toggles).
+3. `test:mcp`: performs a real handshake over stdio JSON-RPC against the bundled MCP server, `tools/list` (verifying 14 tools), and a `context` call.
+4. `test:tern`: launches an isolated headless `tern serve` loading `tern-plugin`, asserts all 7 palette commands are present, and executes the `plugin.codebuddy.chat` action to verify it opens the native CodeBuddy chat UI (never touching the user's existing windows).
 
-此外已手动实测通过：
-- 真实 `codebuddy` 默认模型 `hy4std` 在 Tern 原生聊天内完成 Write + Bash 工具调用、权限审批、Diff 展示并正确总结（截图见 `docs/screenshots/`）。
-- 跨进程 `session/load` 恢复后模型准确回忆上一轮设定的暗号；`session/list` 返回真实本地会话。
-- `surface-host` 在 Tern 窗格内用 TSP 原生绘制统计卡、徽章、Markdown、表格与 Diff。
-- 真实 `codebuddy -p --plugin-dir` 调用 `mcp__plugin_tern_tern__context` 返回 `inTern: true`。
+Additionally verified manually:
+- Real `codebuddy` default model `hy4std` completed Write + Bash tool calls, permission approvals, diff display, and accurate summarization inside Tern native chat (screenshots in `docs/screenshots/`).
+- After cross-process `session/load` restoration, the model accurately recalled a code phrase set in the previous turn; `session/list` returned real local sessions.
+- `surface-host` rendered stat cards, badges, Markdown, tables, and Diff natively with TSP inside a Tern pane.
+- Real `codebuddy -p --plugin-dir` calling `mcp__plugin_tern_tern__context` returned `inTern: true`.
 
-## 故障排查
+## Troubleshooting
 
-- **找不到自定义 agent / `tern acp codebuddy` 报未知 agent**：重新运行 `npm run setup` 并确认 `~/Library/Application Support/Tern/settings.json`（或 `$TERN_CONFIG_DIR/settings.json`）`agents.custom` 里有 `id: "codebuddy"`。
-- **CodeBuddy 模型报 `Authentication required`**：确认本机普通终端里 `codebuddy` 已登录；若是 Tern 远程/无头沙箱把 `HOME` 指向临时目录，需在能读取真实 `~/.codebuddy` 的环境里启动。
-- **查看 ACP 调试日志**：给适配器进程设置环境变量 `CODEBUDDY_TERN_DEBUG=/tmp/cb-tern-acp.jsonl`，会逐行记录 `initialize`、`session/new`、`session/set_config_option`、`session/prompt` 和 CLI `result`（含本地路径和提示词文本，请注意隐私，用完即删）。
-- **查看插件加载状态**：`tern plugin list` 应显示 `codebuddy ... 窗口 就绪`；`codebuddy plugin list` 应显示 `tern@codebuddy-tern` 为 `enabled`。
+- **Custom agent not found / `tern acp codebuddy` reports unknown agent**: re-run `npm run setup` and confirm `agents.custom` in `~/Library/Application Support/Tern/settings.json` (or `$TERN_CONFIG_DIR/settings.json`) contains `id: "codebuddy"`.
+- **CodeBuddy model reports `Authentication required`**: confirm `codebuddy` is logged in inside a regular local terminal; if a Tern remote/headless sandbox points `HOME` to a temp directory, start it in an environment that can read the real `~/.codebuddy`.
+- **View ACP debug logs**: set environment variable `CODEBUDDY_TERN_DEBUG=/tmp/cb-tern-acp.jsonl` for the adapter process; it logs `initialize`, `session/new`, `session/set_config_option`, `session/prompt`, and CLI `result` line by line (includes local paths and prompt text—mind privacy and delete when done).
+- **Check plugin load status**: `tern plugin list` should show `codebuddy ... 窗口 就绪`; `codebuddy plugin list` should show `tern@codebuddy-tern` as `enabled`.

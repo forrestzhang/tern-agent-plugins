@@ -1,110 +1,145 @@
-# Hermes × Tern 原生集成
+# Hermes × Tern Native Integration
 
-让 Hermes Agent 像 omp / Claude Code / Codex 一样，以 **Tern 原生 ACP 聊天界面**运行：原生欢迎页与输入框、流式 Markdown、思考折叠、工具卡片、模型/模式/思考强度选择、上下文用量环、原生会话恢复与历史回放。
+> **Chinese version: [`README.zh-CN.md`](./README.zh-CN.md)**
 
-核心思路：Hermes 1.x 已内置完整 ACP 适配器（`hermes acp`），Tern 1.x 原生支持自定义 ACP agent（`settings.json` 的 `agents.custom` + `tern acp <id>`）。本插件不重造聊天 UI，只提供 Tern 侧注册、命令面板入口、安装/卸载与自动化测试。
+Run Hermes Agent inside the **Tern native ACP chat interface**, just like omp / Claude Code / Codex: native welcome screen and input box, streaming Markdown, collapsible thinking, tool cards, model/mode/reasoning-effort selectors, context usage ring, and native session resume and history replay.
 
-![原生欢迎界面](docs/images/native-welcome.png)
+Core idea: Hermes 1.x ships a gateway-backed ACP adapter (`GatewayACPAgent`), and Tern 1.x draws the native ACP chat UI itself over ACP. This plugin does not rebuild a chat UI. It runs Hermes's own `GatewayACPAgent` through a small bundled **ACP bridge** (`tern-plugin/acp_bridge.py`) that fixes session listing and skill slash dispatch for Tern, and provides Tern-side registration, shortcut/palette entries, install/uninstall, and automated tests.
 
-| 原生对话（思考折叠、工具卡、上下文环） | 原生会话选择器 |
+![Native welcome screen](docs/images/native-welcome.png)
+
+| Native conversation (thinking collapse, tool cards, context ring) | Native session picker |
 | --- | --- |
-| ![原生对话](docs/images/native-reply.png) | ![原生会话选择器](docs/images/native-sessions.png) |
+| ![Native conversation](docs/images/native-reply.png) | ![Native session picker](docs/images/native-sessions.png) |
 
-## 前置条件
+## Prerequisites
 
-- **Tern** 1.0.2（已验证；macOS）
-- **Hermes Agent** 1.0.8，且 ACP 依赖可用：`hermes acp --check` 输出 `Hermes ACP check OK`
-  - 若缺少 ACP extra：
+- **Tern** 1.0.2 (verified on macOS and Linux, including a macOS client window attached to a Linux remote host)
+- **Hermes Agent** 1.0.8, with ACP dependencies available: `hermes acp --check` prints `Hermes ACP check OK`
+  - If the ACP extra is missing:
     ```sh
     cd ~/.hermes/hermes-agent && python -c "import pm; pm.sync_venv(['acp'], explicit=True)"
     ```
-- **Node.js ≥ 20**（仅安装脚本与测试需要；运行时不依赖 Node 项目）
+- **Node.js ≥ 20** (only needed for the install script and tests; runtime does not depend on a Node project)
 
-## 安装
+## Installation
 
-在本目录执行：
+Run in this directory:
 
 ```sh
-node scripts/install.mjs               # 或 npm run setup
-node scripts/install.mjs --shell-hook  # 可选：在 Tern shell 中直接输入 hermes 打开原生聊天
+node scripts/install.mjs               # or npm run setup
+node scripts/install.mjs --shell-hook  # optional: type hermes directly in a Tern shell to open native chat
 ```
 
-可选参数：
+Optional flags:
 
-- `--hermes <path>`：指定 Hermes 启动器（默认 `HERMES_BIN`、`PATH`、`~/.local/bin/hermes`）
-- `--shell-hook`：向 `~/.zshrc` / `~/.bashrc` 写入带标记的 `hermes()` 包装函数
-- `--skip-check`：跳过 `hermes acp --check`
-- `--skip-link`：不执行 `tern plugin link`
+- `--hermes <path>`: specify the Hermes launcher (defaults to `HERMES_BIN`, `PATH`, `~/.local/bin/hermes`)
+- `--shell-hook`: write a marked `hermes()` wrapper function into `~/.zshrc` / `~/.bashrc`
+- `--no-default`: do not set Tern's default `agent_command` (otherwise set to `tern acp hermes`)
+- `--skip-check`: skip `hermes acp --check` and the bridge preflight check
+- `--skip-link`: do not run `tern plugin link`
 
-安装脚本会（幂等、可逆）：
+The install script (idempotently and reversibly):
 
-1. 在 Tern 的 `settings.json` 注册自定义 ACP agent：
-   ```json
-   { "id": "hermes", "name": "Hermes", "command": "/Users/…/.local/bin/hermes", "args": ["acp"] }
-   ```
-   写入前备份为 `settings.json.hermes-tern.bak`，安装状态记录在 `hermes-tern-install.json`；不会动已有的 `codebuddy` 等其他 agent。
-2. 执行 `tern plugin link tern-plugin` 链接伴侣插件（`tern plugin list` 应显示 `hermes 0.2.0 … 就绪`）。
-3. 可选写入 shell 包装：仅在 `TERM_PROGRAM=tern`、无参数、且未设置 `HERMES_TERN_TUI=1` 时把 `hermes` 转成 `tern acp hermes`；其余参数原样传给真实 `hermes`。
+1. Registers custom ACP agent `hermes` in Tern's `settings.json` using Hermes's own Python runtime (resolved via `hermes --print-runtime-command`) to run `tern-plugin/acp_bridge.py`. It pins root `HERMES_HOME` in `env` for bootstrap and resolves the sticky active profile (`active_profile`, or `-p <name>`) before starting the bridge. If the bridge runtime is unavailable it falls back to plain `{ "command": "<hermes>", "args": ["acp"] }` with a warning (fallback does not fix session listing or skill slash dispatch).
+2. Sets top-level `agent_command` to `tern acp hermes` (unless `--no-default`) so Tern's **New agent block** shortcut (`Ctrl+Shift+A` / `⇧⌘A`) opens Hermes native ACP chat instead of `omp`.
+3. Backs up `settings.json` to `settings.json.hermes-tern.bak` and records prior `agents.custom` entry, prior `agent_command`, and shell rc changes in `hermes-tern-install.json`; other agents such as `codebuddy` are left untouched.
+4. Runs `tern plugin link tern-plugin` (`tern plugin list` shows `hermes 0.3.0 … ready`) and reloads plugins best-effort. In an already-open local window, run **Reload settings** from the palette if external `settings.json` edits are not yet visible.
+5. Optionally writes the shell wrapper: it only turns bare `hermes` into `tern acp hermes` when `TERM_PROGRAM=tern`, no arguments are passed, and `HERMES_TERN_TUI` is not `1`; all other arguments go unchanged to the real `hermes`.
 
-## 使用
+## Usage
 
-### 1. Tern 原生 ACP 聊天
+### 1. Tern Native ACP Chat
 
-在 Tern 的 pane / shell 中：
+In a Tern pane / shell:
 
 ```sh
 tern acp hermes
-tern acp hermes --prompt "概括这个仓库"     # 打开并发送首条消息
-tern acp hermes --continue                 # 继续最近会话（回放历史）
-tern acp hermes --sessions                 # 打开 Tern 原生会话选择器
+tern acp hermes --prompt "Summarize this repository"  # open and send the first message
+tern acp hermes --continue                            # continue the most recent session (replays history)
+tern acp hermes --sessions                            # open the Tern native session picker
 ```
 
-打开后就是 Tern 的原生 agent 界面：顶部欢迎/模型版本、原生输入框、模型与模式选择器、上下文环（如 `2% / 1M`）；对话中展示 `Worked for …` 折叠、思考、工具卡、最终回复。
+Once opened, you get Tern's native agent interface: welcome/model version at the top, native input box, model and mode selectors, context ring (e.g. `2% / 1M`); the conversation shows `Worked for …` collapses, thinking, tool cards, and the final reply.
 
-### 2. 命令面板（Tern 伴侣插件）
+### 2. Command Palette (Tern Companion Plugin)
 
-| 命令 | 行为 |
+| Command | Behavior |
 | --- | --- |
-| `New Hermes Chat` | 新标签页打开 `tern acp hermes` |
-| `Hermes Chat in Split` | 在当前 pane 右侧分屏打开原生聊天 |
-| `Ask Hermes…` | 弹出输入框收集问题，再带 `--prompt` 打开新标签页 |
-| `Ask Hermes in Split…` | 同上，但在右侧分屏 |
+| `New Hermes Chat` | Opens `tern acp hermes` in a new tab |
+| `Hermes Chat in Split` | Opens native chat in a split to the right of the current pane |
+| `Ask Hermes…` | Pops up an input box to collect a question, then opens a new tab with `--prompt` |
+| `Ask Hermes in Split…` | Same, but in a split on the right |
 | `Continue Last Hermes Chat` | `tern acp hermes --continue` |
-| `Resume Hermes Session…` | `tern acp hermes --sessions` 打开 Tern 原生会话选择器（含搜索） |
-| `Hermes Terminal UI (TUI)` | `tern plain hermes chat` 打开经典终端 TUI |
+| `Resume Hermes Session…` | `tern acp hermes --sessions` opens the Tern native session picker (with search) |
+| `Hermes Terminal UI (TUI)` | `tern plain hermes chat` opens the classic terminal TUI |
 
-可在 Tern 的 **Settings › Agents › Default** 选择 `Hermes`，让 `⇧⌘A`（New agent block）/ Workplane / Send selection to agent 默认使用 Hermes。
+`New Hermes Chat` also has default shortcut **`ctrl+alt+h`** (rebindable as `plugin.hermes.chat` under Settings › Keyboard).
 
-### 3. 可选 shell hook
+### 3. Default Shortcut (`Ctrl+Shift+A` / `⇧⌘A`) and Remote Windows
 
-开启 `--shell-hook` 后，在 Tern 内嵌终端里直接输入 `hermes` 会打开原生 ACP 聊天；`hermes chat`、`hermes --help`、`hermes acp` 等仍走真实 CLI。临时绕过：`HERMES_TERN_TUI=1 hermes`。
+`New agent block` runs the window's **`agent_command`** setting through the pane host's login shell. In Tern 1.0.2 the **Settings › Agents › Default › Agent** dropdown lists installed built-in agents plus **`Custom command…`** — it does **not** list `agents.custom` ids like `hermes`:
 
-## 原生能力来自哪里
+- The installer sets `agent_command` to `tern acp hermes` on the machine where it runs. Choose `Custom command…` and enter `tern acp hermes` manually if you prefer GUI settings.
+- Do **not** set `agent_command` to plain `hermes` (opens the TUI in a terminal pane, not native chat) or `hermes acp` (runs a raw ACP stdio server in a terminal pane with no ACP UI attached). It must be `tern acp hermes`.
 
-| 能力 | 提供方 |
+**If your window runs on another computer (e.g. Tern on Mac attached to this Linux host over remote):**
+
+Window halves (`window.luau` palette commands, keybinds) and `agent_command` belong to the **window machine (client)**; `agents.custom` and `~/.bashrc` belong to the **host machine** where panes run.
+
+- Works on the host immediately after host install (run `source ~/.bashrc` or open a new Tern tab): type `tern acp hermes` (or bare `hermes` if `--shell-hook` was enabled). Native chat renders in your client window.
+- To make `⇧⌘A` / `Ctrl+Shift+A` on the client open Hermes on the remote host: set the client's `Settings › Agents › Default` → `Custom command…` to `tern acp hermes` (or `"agent_command": "tern acp hermes"` in the client's `settings.json`). Agent blocks on a remote session run on that host, so `tern acp hermes` starts on the host and renders native chat in your window.
+- To get palette commands and `ctrl+alt+h` on the client, install the companion plugin **on the client machine** (from its own Tern CLI, or copy `hermes/tern-plugin` to the client and run `tern plugin install <dir>`). `window.luau` checks the current session's host: on remote sessions it runs plain `tern acp hermes` on the remote host's PATH and HOME; on local sessions it passes `env TERN_CONFIG_DIR=<client config dir>` so local/headless panes find settings.
+
+### 4. Slash Commands in Native Chat
+
+Tern's native ACP composer handles 13 slash commands **locally on the client** and does not send them to Hermes: `/agent`, `/model`, `/mode`, `/config`, `/sessions`, `/new`, `/rewind`, `/agents`, `/copy`, `/log`, `/help`, `/quit`, `/exit`.
+
+| Input | What happens in Tern native chat |
 | --- | --- |
-| 原生欢迎页、输入框、消息气泡、折叠、工具卡、权限卡、模型/思考强度/模式选择、上下文用量环、会话选择器 | Tern 原生 ACP 聊天运行时 |
-| 会话生命周期、工具到 ACP 的映射（Bash/Diff/terminal/plan）、dangerous-command 审批桥、usage、session list/load/resume/fork/close、模型目录 | Hermes 内置 `acp_adapter`（`hermes acp`） |
-| Tern 自定义 agent 注册、命令面板入口、安装/卸载、测试 | 本目录 |
+| `/model` | Tern's native model picker (populated from Hermes's advertised models / `configOptions`) |
+| `/sessions` (or `Resume Hermes Session…`) | Tern's native session picker backed by our bridge's `session/list` + `session/load` (replays history) |
+| `/session` | Fuzzy-matches `/sessions`: pressing Enter once autocompletes the text to `/sessions`; press Enter again (or click the row / press Tab) to run it. `/session` is also a **retired** name in Hermes (renamed `/resume`); if it ever reaches the bridge it replies with this hint instead of running a model turn |
+| Session picker initially empty (`No sessions in this folder`) | Picker opens filtered to the pane's current directory. Click **`All folders`** to list Hermes sessions from every directory (up to 100 newest per page) |
+| `/quit`, `/exit` | Leave and close the native chat (Tern client action) |
+| `/help` | Tern's keys-and-commands help (Tern native) |
+| Hermes commands: `/tools`, `/context`, `/reset`, `/compress`, `/steer`, `/queue`, `/usage`, `/status`, `/version`, `/title`, `/undo`, `/retry` | Advertised in `/` menu and handled by Hermes ACP (`ROUTES` / gateway `slash.exec`) per Hermes command semantics |
+| **Skill slash commands** (`/<skill-slug> <args>`) | Advertised from the active profile's gateway skill catalog (excluding Tern's built-in names). Executed via gateway `command.dispatch`, which builds Hermes's official skill invocation message (with arguments and stacked skills) and submits it as the turn prompt |
+| Unknown `/words` (or `/tmp/...` paths) not registered as Hermes commands or skills | Passed through to the model as normal prompt text, matching Hermes's ACP rule |
 
-终端 TUI 模式（`tern plain hermes chat`）下，Hermes 本身已发送 OSC 7501 状态（working / blocked / done / error），Tern 会显示标签状态与提醒。
+Note: Hermes itself does not register an interactive `/` slug for skills whose names are ambiguous across duplicate skill directories, nor retired names like `/session` or `/resume` via `slash.exec` (`/resume` is refused on the shared gateway). Use `/sessions` in Tern for session browsing, and unambiguous skill slugs from the `/` menu for skills.
 
-## 测试
+### 5. Optional Shell Hook
+
+With `--shell-hook` enabled, typing `hermes` directly inside Tern's embedded terminal opens the native ACP chat; `hermes chat`, `hermes --help`, `hermes acp`, etc. still go to the real CLI. Temporary bypass: `HERMES_TERN_TUI=1 hermes`.
+
+## Where Native Capabilities Come From
+
+| Capability | Provider |
+| --- | --- |
+| Native welcome screen, input box, message bubbles, collapses, tool cards, permission cards, model/reasoning-effort/mode selectors, context usage ring, session picker | Tern native ACP chat runtime |
+| Session lifecycle, tool-to-ACP mapping (Bash/Diff/terminal/plan), dangerous-command approval bridge, usage, model catalog, `session/load`/`resume` | Hermes `GatewayACPAgent` (upstream `hermes acp` server) |
+| Cross-surface `session/list` (TUI/CLI/local/ACP sessions, deduplicated), skill slash dispatch via gateway `command.dispatch`, extended `availableCommands`, retired-name hints | Bundled `tern-plugin/acp_bridge.py` (subclasses Hermes `GatewayACPAgent`, running in Hermes's own Python runtime) |
+| Tern custom agent registration, `agent_command` default, command palette entries and shortcut, install/uninstall, tests | This directory |
+
+In terminal TUI mode (`tern plain hermes chat`), Hermes itself already emits OSC 7501 status (working / blocked / done / error), and Tern displays tab status and notifications.
+
+## Testing
 
 ```sh
-node scripts/test.mjs       # 等价于 npm test
+node scripts/test.mjs       # equivalent to npm test
 ```
 
-`scripts/test.mjs` 依次运行：
+`scripts/test.mjs` runs in order:
 
-1. **单元测试**（`tests/install.test.mjs`，12 项）：agent 注册/移除保留其他 agent、可执行文件解析、Tern 配置目录解析、settings 读写与备份、shell hook 幂等/移除、`hermes acp --check` 封装。
-2. **Tern 伴侣插件场景测试**（`tern plugin test tern-plugin`）：加载插件包，执行 `plugin.hermes.chat`，等待原生聊天出现 `Hermes`，浅色/深色各出一张截图。
-3. **真实端到端**（无头 Tern + 真实 Hermes ACP + 真实模型）：
-   - `tern acp hermes` 打开原生界面（`ph-chat`），截图 `docs/images/native-welcome.png`
-   - 发送 `What is 17*23? Reply with just the number.`，等待本轮结束（tab busy=false）且出现 `391`，确认思考/工具卡可见，截图 `docs/images/native-reply.png`
-   - 新开无头窗口执行 `tern acp hermes --continue`，确认原生回放历史出现 `391`，截图 `docs/images/native-continue.png`
+1. **Unit tests** (`tests/install.test.mjs`, 15 cases): agent registration/removal and bridge launch resolution (`buildBridgeCommand` / `resolveHermesAcpLaunch` fallback and root `HERMES_HOME` pin), `agent_command` default set/restore, executable resolution, Tern config directory resolution, settings read/write and backup, shell hook idempotency/removal, `hermes acp --check` wrapper.
+2. **Tern companion plugin scenario test** (`tern plugin test tern-plugin`): loads the plugin package, executes `plugin.hermes.chat`, waits for `Hermes` to appear in native chat, and captures one screenshot each in light and dark modes.
+3. **Real end-to-end** (headless Tern + real Hermes ACP + real model):
+   - `tern acp hermes` opens the native interface (`ph-chat`), screenshot `docs/images/native-welcome.png`
+   - Sends `What is 17*23? Reply with just the number.`, waits for the turn to finish (tab busy=false) and `391` to appear, confirms thinking/tool cards are visible, screenshot `docs/images/native-reply.png`
+   - Opens a new headless window running `tern acp hermes --continue`, confirms native history replay shows `391`, screenshot `docs/images/native-continue.png`
 
-单独运行：
+Run individually:
 
 ```sh
 node --test tests/install.test.mjs
@@ -112,19 +147,21 @@ tern plugin test tern-plugin
 node scripts/test.mjs
 ```
 
-端到端测试需要：已运行 `node scripts/install.mjs`、本机 Tern、可用 Hermes provider（会发起一次真实模型请求）。
+End-to-end tests require: `node scripts/install.mjs` has been run, local Tern, and a working Hermes provider (a real model request is made).
 
-## 卸载
+## Uninstall
 
 ```sh
-node scripts/uninstall.mjs   # 或 npm run uninstall
+node scripts/uninstall.mjs   # or npm run uninstall
 ```
 
-移除 `agents.custom` 中的 `hermes`（如安装前有同名自定义项则恢复）、`tern plugin unlink hermes`、清理 shell hook 与安装状态；保留 `settings.json.hermes-tern.bak` 备份。
+Removes `hermes` from `agents.custom` (restoring a pre-existing custom entry with the same id if any), restores the previous `agent_command` when it is still the one set by the installer (leaving later manual edits alone), runs `tern plugin unlink hermes`, cleans up the shell hook and install state, and keeps the `settings.json.hermes-tern.bak` backup.
 
-## 已知限制
+## Known Limitations
 
-- 原生界面由 Tern 与 Hermes ACP 版本共同决定；已验证组合：Tern 1.0.2 + Hermes 1.0.8。
-- 权限卡依赖 Hermes 的 dangerous-command 审批策略；当前测试环境的配置未触发审批，因此自动 E2E 未覆盖审批交互（Hermes ACP 已实现权限桥，Tern 会以原生权限卡展示）。
-- `window.luau` 的命令使用 POSIX shell 引号与 `HOME=` 前缀（兼容 headless 测试与正常窗口）；macOS 已验证，Linux 预期可用，Windows 未验证。
-- 插件不保存对话内容或遥测数据；会话存储、模型凭据全部沿用 Hermes 自身配置与状态。
+- The native interface is determined jointly by Tern and Hermes ACP versions; verified combinations: Tern 1.0.2 + Hermes 1.0.8 on macOS and Linux (including real model turns, `/version`, `/sessions` + `All folders`, and `--continue`).
+- The bridge script path is embedded in `agents.custom` (`runpy.run_path(...)` pointing to `tern-plugin/acp_bridge.py`, or the copy installed under Tern's plugins folder). Keep that package directory in place (local clones stay linked); re-run `scripts/install.mjs` after moving a clone or a Hermes runtime upgrade changes Python paths. Uninstall removes the entry cleanly.
+- Bridge overrides use Hermes `GatewayACPAgent` internals (`_run_slash`, `_after_attach`, `_home`) plus public ACP methods and gateway RPC (`command.dispatch`, `commands.catalog`). On Hermes upgrades, re-run `scripts/install.mjs` and `npm test`.
+- Permission cards depend on Hermes's dangerous-command approval policy; the current test environment's configuration did not trigger approval, so automated E2E did not cover approval interaction (Hermes ACP implements the permission bridge, and Tern displays it as native permission cards).
+- Palette commands and `ctrl+alt+h` require `window.luau` loaded on the **window machine**; when only linked/installed on a remote host, only host-side entry points (`tern acp hermes`, `agent_command` on the client, shell hook) are available. Windows on Linux and macOS verified; Windows unverified.
+- The plugin does not store conversation content or telemetry data; session storage and model credentials all follow Hermes's own configuration and state.

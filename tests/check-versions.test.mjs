@@ -27,7 +27,6 @@ function makeCheckTree(mutate) {
     'hermes/package.json',
     'hermes/tern-plugin/plugin.toml',
     'README.md',
-    'INSTALL.md',
     'LICENSE',
     'docs/installation.md',
     'codebuddy/dist/codebuddy-acp.mjs',

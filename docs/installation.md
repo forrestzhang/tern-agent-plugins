@@ -1,231 +1,401 @@
-# 安装文档（CodeBuddy / Hermes）
+# Installation Guide (CodeBuddy & Hermes for Tern)
 
-> English installation guide: [`INSTALL.md`](../INSTALL.md)
+> **Chinese version: [`installation.zh-CN.md`](./installation.zh-CN.md)**
 
-本文说明如何把 **CodeBuddy 插件** 和 **Hermes 插件** 安装到本机的 Tern 与对应 Agent 中，以及如何启动、升级、卸载和排查问题。
+English guide to installing, verifying, upgrading, and uninstalling the Tern integrations in this monorepo.
 
-## 0. 前置条件与路径占位符
+Each integration has up to three independent pieces. The one-command installers (`scripts/install.mjs`) set up all three together:
 
-通用依赖：
-
-1. **Tern** 已安装，命令行 `tern` 可用（macOS App 内自带 `/Applications/Tern.app/Contents/MacOS/tern`；安装脚本在 GUI 稀疏 PATH 下会自动回退找到它）。安装文档：https://docs.stencil.so/tern/
-2. **`git`** 可用（Tern 和 CodeBuddy 从 GitHub 安装插件都用浅克隆）。
-3. **Node.js ≥ 20**（本仓库已在 Node 24 验证；仅跑安装脚本时不需要 `npm install`）。
-4. 下文命令里的 GitHub 坐标直接使用本仓库实际的 **`forrestzhang/tern-agent-plugins`**，复制即可执行。如果你是 Fork 后部署，把命令中的 `forrestzhang/tern-agent-plugins` 替换为你自己的 `<owner>/<repo>`；尚未推送 GitHub 时直接用「方式一：克隆仓库本地安装」即可，效果完全一致。
-
-两种入口的区别（理解这一点对选择安装方式很有帮助）：
-
-| 组成部分 | 装在哪里 | 单独装它能得到什么 |
+| Piece | Where it lives | What it gives you |
 | --- | --- | --- |
-| **Agent 插件本体**（如 CodeBuddy 的 `tern` 插件） | Agent 自己的插件目录（如 `~/.codebuddy/plugins/...`） | 给 Agent 增加工具（MCP）、状态上报（OSC 7501 Mod）、Skill 和斜杠命令；**不会**自动往 Tern 的 `settings.json` 写配置 |
-| **Tern 伴侣插件**（`<agent>/tern-plugin/`） | Tern 插件目录（`tern plugin dir` 指向的位置） | 给 Tern 命令面板增加 `New CodeBuddy Chat`、`Chat in Split`、`Ask …` 等 7 个原生命令 |
-| **Tern 自定义 Agent 条目**（`agents.custom`） | Tern 的 `settings.json`（`tern acp codebuddy` / `tern acp hermes` 依赖它） | 让 Tern 的 ACP 聊天运行时知道怎么拉起 `codebuddy` 或 `hermes acp`，并出现在 `Settings › Agents › Default` 里 |
+| **Agent plugin** (CodeBuddy `tern` plugin) | CodeBuddy's plugin directory and immutable cache (`~/.codebuddy/plugins/...`, respects `CODEBUDDY_CONFIG_DIR`) | 14 Tern MCP orchestration/view tools, OSC 7501 status reporting (Mod), the `tern` skill, and 4 slash commands (`/tern:split`, `/tern:open`, `/tern:show`, `/tern:agents`). Does **not** edit Tern's `settings.json`. Hermes has no equivalent agent plugin in this repo—its OSC 7501 status is built into the Hermes TUI. |
+| **Tern companion plugin** (`<agent>/tern-plugin/`) | Tern's plugin directory (`tern plugin dir`; linked in local mode, copied in `--from-github` mode) | 7 native commands in Tern's Command Palette (`New … Chat`, `Chat in Split`, `Ask …`, etc.) |
+| **Tern custom agent entry** (`agents.custom` in Tern's `settings.json`) | Tern's settings directory (macOS default: `~/Library/Application Support/Tern/settings.json`) | Tells Tern's ACP chat runtime how to launch `codebuddy` or `hermes acp`. Required by `tern acp codebuddy` / `tern acp hermes`, Command Palette chat commands, and `Settings › Agents › Default`. |
 
-Tern 内置的 ACP Agent 只有 `omp` / `claude` / `codex` / `copilot` / `agy` / `vibe`；`codebuddy` 和 `hermes` 都需要注册自定义 Agent 条目后，`tern acp <id>` 才能识别。本仓库的一键脚本会同时完成这三件事。
+Tern's built-in ACP agents (`omp`, `claude`, `codex`, `copilot`, `agy`, `vibe`) do not include `codebuddy` or `hermes`, so the custom agent entry is mandatory for native ACP chat.
 
 ---
 
-## 1. 安装 CodeBuddy 插件
+## 1. Prerequisites
 
-需要已安装 `codebuddy` CLI 并已完成本机登录（终端执行 `codebuddy` 能正常对话）。
+Common requirements:
 
-### 方式一：克隆仓库本地一键安装（推荐，完整体验）
+1. **Tern** installed, with the `tern` CLI available. On macOS the installer automatically falls back to `/Applications/Tern.app/Contents/MacOS/tern` when `tern` is not on a GUI shell's `PATH`. Docs: https://docs.stencil.so/tern/
+2. **`git`** on `PATH` (used by Tern's and CodeBuddy's GitHub plugin installers).
+3. **Node.js ≥ 20** (verified on Node 24). You do **not** need to run `npm install` just to run the installers: `codebuddy/dist/` bundles are prebuilt and committed to the repository.
+
+Agent-specific requirements:
+
+- **CodeBuddy**: `codebuddy` CLI installed and logged in (`codebuddy` in a regular terminal opens an interactive session that can chat).
+- **Hermes**: Hermes Agent installed with its ACP Python extra enabled. Check with:
+  ```sh
+  hermes acp --check
+  # Expected: Hermes ACP check OK
+  ```
+  If it reports a missing `acp` extra, sync it into Hermes's managed environment and re-check:
+  ```sh
+  cd ~/.hermes/hermes-agent && python -c "import pm; pm.sync_venv(['acp'], explicit=True)"
+  hermes acp --check
+  ```
+
+### GitHub coordinates and fork note
+
+Examples below use **`forrestzhang/tern-agent-plugins`**, matching this repository's `origin`. Replace it with `<owner>/<repo>` if you deploy from a fork.
+
+> **Important**: `--from-github` installs, `codebuddy plugin marketplace add <owner>/<repo>`, and `tern plugin install github.com/<owner>/<repo>/...` all fetch the pushed GitHub repository (default branch). They only work **after** the repository is committed and pushed to GitHub.
+
+> **Network / HTTPS proxy note**: both `tern plugin install` and `codebuddy plugin marketplace add` clone from GitHub over **HTTPS** (`https://github.com/...`), never SSH. If `github.com:443` is not directly reachable from your network and you use a local HTTP proxy, export `HTTPS_PROXY` / `HTTP_PROXY` (or configure git's `http.proxy` for `https://github.com`) in the shell before running `--from-github`; otherwise `git clone` can hang until the installer's 120 s per-command timeout:
+> ```sh
+> export HTTPS_PROXY=http://127.0.0.1:10808 HTTP_PROXY=http://127.0.0.1:10808
+> # or persist for GitHub only in git (used by git-based clones):
+> # git config --global http.https://github.com.proxy http://127.0.0.1:10808
+> ```
+
+### Settings backups and state files
+
+Both local and `--from-github` installers are idempotent and reversible:
+
+- Before editing `settings.json`, they copy it to `settings.json.codebuddy-tern.bak` or `settings.json.hermes-tern.bak` in Tern's settings directory.
+- After writing `settings.json`, they run Tern's `Reload settings` action (`tern ctl plugins run reload_config`, best-effort when Tern is running) so a live Tern window picks up `agents.custom` immediately **and does not overwrite it from stale in-memory settings the next time you change a preference in Settings › …**. (If you hand-edit `settings.json` yourself while Tern is running, run the palette command **Reload settings** before changing settings in the GUI.) If you change `thought_level` (thinking effort) in a CodeBuddy ACP chat—via the effort chip next to the model name or `⇧Tab`—the adapter passes it to CodeBuddy per session via `set_config` (`thoughtLevel`) with session-scoped options matching the current model.
+- They write install state (`codebuddy-tern-install.json` or `hermes-tern-install.json`) recording the previous custom agent entry (if any) and modified shell rc files, so uninstall restores your prior configuration without disturbing other agents.
+
+---
+
+## 2. Option A — Local clone install (recommended)
+
+Best for first-time setup, offline use, and development. Keep the cloned directory in a **permanent location**: the registered ACP adapter path points inside `<clone>/codebuddy/dist/codebuddy-acp.mjs` and the Tern plugin is linked to `<clone>/codebuddy/tern-plugin` (or `<clone>/hermes/tern-plugin`). Deleting the clone breaks the installation until you reinstall.
 
 ```sh
 git clone https://github.com/forrestzhang/tern-agent-plugins.git
-cd <REPO>
+cd tern-agent-plugins
+```
 
-# 一条命令装齐三部分：CodeBuddy 官方插件 + Tern 伴侣插件 + Tern 自定义 Agent 注册
+### CodeBuddy
+
+```sh
 node scripts/install.mjs codebuddy
-# 或直接运行子目录脚本（完全等价）：
+# Equivalent to running the subpackage installer directly:
 # node codebuddy/scripts/install.mjs
 ```
 
-可选参数：
+What it does:
 
-- `--shell-hook`：在 `~/.zshrc` / `~/.bashrc` 写入带标记的 `codebuddy` shell 包装函数（仅当终端在 Tern 内、且无 `-p`/`--help`/`--version` 等非交互参数时才打开原生聊天）。开启后直接在 Tern 终端敲 `codebuddy` 也会进 Tern 原生聊天。
-- `--scope user` / `--scope project`：CodeBuddy 插件安装作用域（默认 `user`）。
-- `--skip-codebuddy`：只配置 Tern 侧，不改 CodeBuddy 的插件安装。
-- `--skip-build`：不重新构建，直接用仓库里已提交的 `codebuddy/dist/`。
+1. Uses the committed prebuilt bundles in `codebuddy/dist/` (automatically skips building when `node_modules` is absent and all three bundles exist). If `node_modules` is present—or you pass `--skip-build`—it respects that choice; run `cd codebuddy && npm install && npm run build` only after modifying `codebuddy/src/`.
+2. Registers `{ id: "codebuddy", name: "CodeBuddy", command: "<absolute node path>", args: ["<clone>/codebuddy/dist/codebuddy-acp.mjs"] }` in `agents.custom` (preserving other custom agents).
+3. Links the companion plugin with `tern plugin link <clone>/codebuddy/tern-plugin` (plugin id: `codebuddy`).
+4. Installs the CodeBuddy plugin via its official local marketplace (`codebuddy plugin marketplace add <clone>/codebuddy` then `codebuddy plugin install tern@codebuddy-tern`), or refreshes/updates an existing install.
 
-> **免构建说明**：`codebuddy/dist/` 已提交进仓库，且 `install.mjs` 在检测到没有 `node_modules` 但有完整 `dist/` 时会自动跳过构建。只有修改了 `codebuddy/src/` 源码的开发者才需要 `cd codebuddy && npm install && npm run build` 重新打包。
->
-> **保留克隆目录**：本地模式注册的适配器路径指向 `<clone>/codebuddy/dist/codebuddy-acp.mjs` 并链接 `<clone>/codebuddy/tern-plugin`，所以请把这个目录放在固定位置，不要放在临时下载文件夹里删掉。
+Optional flags:
 
-### 方式二：免克隆，直接从 GitHub 安装
+| Flag | Effect |
+| --- | --- |
+| `--shell-hook` | Adds a marked `codebuddy()` wrapper to existing `~/.zshrc` and `~/.bashrc` files. Inside Tern shells, bare `codebuddy` opens native ACP chat instead of the TUI. |
+| `--scope <user\|project>` | Scope passed to `codebuddy plugin install` (default: `user`). |
+| `--skip-codebuddy` | Configure only the Tern side (custom agent + companion plugin); do not touch CodeBuddy's plugin installation. |
+| `--skip-build` | Never rebuild `dist/`; require committed bundles to exist. |
 
-#### 2A. 完整安装（推荐，用统一脚本的 `--from-github` 模式）
+### Hermes
 
 ```sh
-# 先获取根目录安装脚本（只有一个自包含 .mjs 文件，无外部依赖）
-curl -fsSL https://raw.githubusercontent.com/forrestzhang/tern-agent-plugins/main/scripts/install.mjs -o /tmp/tern-install.mjs
+node scripts/install.mjs hermes
+# Equivalent to:
+# node hermes/scripts/install.mjs
+```
 
+What it does:
+
+1. Runs `hermes acp --check` (unless `--skip-check` is given).
+2. Registers `hermes` in `agents.custom` running the bundled ACP bridge (`hermes/tern-plugin/acp_bridge.py`) via Hermes's own Python runtime (resolved with `hermes --print-runtime-command`), with root `HERMES_HOME` pinned in `env` and the sticky active profile applied after bootstrap. Falls back to `{ command: "<hermes>", args: ["acp"] }` with a warning if the bridge runtime is unavailable. The bridge fixes cross-surface `session/list` and dispatches skill slash commands via gateway `command.dispatch` (see `hermes/README.md` for slash-command behavior and Tern's built-in slash commands).
+3. Sets top-level `agent_command` to `tern acp hermes` (unless `--no-default`) so `Ctrl+Shift+A` / `⇧⌘A` (New agent block) opens Hermes native ACP chat. Backup written to `settings.json.hermes-tern.bak`, prior state in `hermes-tern-install.json`.
+4. Links `hermes/tern-plugin` via `tern plugin link` (plugin id: `hermes`, version `0.3.0`).
+
+Optional flags:
+
+| Flag | Effect |
+| --- | --- |
+| `--shell-hook` | Adds a marked `hermes()` wrapper to existing `~/.zshrc` and `~/.bashrc`. Only **bare** `hermes` (zero arguments) inside a Tern shell opens native chat. |
+| `--hermes <path>` | Explicit path to the Hermes launcher (default search order: `--hermes`, `HERMES_BIN`, `PATH`, `~/.local/bin/hermes`, `~/.hermes/hermes-agent/.hermes/bin/hermes`). |
+| `--no-default` | Do not set `agent_command` to `tern acp hermes`. |
+| `--skip-check` | Skip the `hermes acp --check` and bridge preflight checks (e.g., offline troubleshooting). |
+| `--skip-link` | Skip `tern plugin link` for the companion plugin. |
+
+---
+
+## 3. Option B — Direct GitHub install (`--from-github`, no clone)
+
+Installs straight from GitHub without keeping a clone on disk. The root installer is a single self-contained `.mjs` file with no npm dependencies:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/forrestzhang/tern-agent-plugins/main/scripts/install.mjs -o /tmp/tern-install.mjs
+```
+
+### CodeBuddy
+
+```sh
 node /tmp/tern-install.mjs codebuddy --from-github forrestzhang/tern-agent-plugins
 ```
 
-这一条命令会自动：
+Steps performed:
 
-1. `codebuddy plugin marketplace add forrestzhang/tern-agent-plugins` 并 `codebuddy plugin install tern@codebuddy-tern`（仓库根目录 `.codebuddy-plugin/marketplace.json` 指向 `./codebuddy` 子目录）。
-2. `tern plugin install github.com/forrestzhang/tern-agent-plugins/codebuddy/tern-plugin --force`（把 Tern 伴侣插件**复制安装**进 Tern 插件目录，不依赖本地克隆目录）。
-3. 在 CodeBuddy 插件缓存里找到已提交的 `dist/codebuddy-acp.mjs` 绝对路径，注册 Tern `agents.custom` 的 `codebuddy` 条目。
-4. 可选加 `--shell-hook` 写入 shell 包装。
+1. `codebuddy plugin marketplace add forrestzhang/tern-agent-plugins` and `codebuddy plugin marketplace update codebuddy-tern`, then `codebuddy plugin install tern@codebuddy-tern --scope user` (falls back to `codebuddy plugin update` if already installed).
+2. `tern plugin install github.com/forrestzhang/tern-agent-plugins/codebuddy/tern-plugin --force` (copies the companion plugin into Tern's plugin directory—no symlink back to `/tmp` or a clone).
+3. Finds the prebuilt adapter inside CodeBuddy's immutable plugin cache (`~/.codebuddy/plugins/cache/codebuddy-tern/tern/<version>/dist/codebuddy-acp.mjs`, newest by modification time; respects `CODEBUDDY_CONFIG_DIR`) and registers `agents.custom` entry `codebuddy` with `command: <node path>` and `args: [<adapter path>]`.
+4. If `--shell-hook` is given, writes the same shell wrapper as local mode.
 
-#### 2B. 只用官方 CLI 手动分步装
+Supported remote flags: `--shell-hook`, `--scope <user|project>`, and `--skip-codebuddy` (skips `codebuddy plugin` CLI calls; you must already have a cached adapter from a prior plugin install, or the script exits with a clear message).
 
-只想要 **CodeBuddy 插件能力**（在任意 CodeBuddy 会话里使用 `/tern:split`、`/tern:open`、`/tern:show`、`/tern:agents` 和 `mcp__plugin_tern_tern__*` 工具）：
+### Hermes
+
+```sh
+node /tmp/tern-install.mjs hermes --from-github forrestzhang/tern-agent-plugins
+```
+
+Steps performed:
+
+1. Runs `hermes acp --check` (unless `--skip-check` is given).
+2. `tern plugin install github.com/forrestzhang/tern-agent-plugins/hermes/tern-plugin --force` (copied into Tern's plugin directory, including `acp_bridge.py`).
+3. Registers `agents.custom` entry `hermes` pointing at that installed `acp_bridge.py` via Hermes's runtime Python (falls back to plain `<hermes> acp` if the bridge is unavailable or `--skip-plugin-install` omitted the plugin copy), and sets `agent_command` to `tern acp hermes` unless `--no-default`. Same backup/state files as local mode. Pass `--hermes <path>` to pin a specific launcher.
+
+Supported remote flags: `--shell-hook`, `--no-default`, `--skip-check`, `--hermes <path>`, and `--skip-plugin-install` (skips both `hermes acp --check` and `tern plugin install`, useful for tests; still writes the custom agent entry).
+
+---
+
+## 4. Option C — Official CLIs only (partial/manual install)
+
+Use this if you only want a subset of the integration (for example, only the CodeBuddy MCP tools, with no Tern chat side).
+
+### CodeBuddy plugin only (tools, Mod status, skill, slash commands)
+
+From GitHub (requires the repo pushed to GitHub):
 
 ```sh
 codebuddy plugin marketplace add forrestzhang/tern-agent-plugins
 codebuddy plugin install tern@codebuddy-tern
-# 已打开的 CodeBuddy 会话里执行：/reload-plugins（新开会话会自动加载）
 ```
 
-还想要 **Tern 原生命令面板入口**，再执行：
+Or from a local clone (works offline, uses `codebuddy/.codebuddy-plugin/marketplace.json`):
+
+```sh
+codebuddy plugin marketplace add /path/to/tern-agent-plugins/codebuddy
+codebuddy plugin install tern@codebuddy-tern
+```
+
+In any already-open CodeBuddy session run `/reload-plugins` (new sessions load it automatically).
+
+### Tern companion plugin only
+
+Tern's `plugin install` supports `github.com/OWNER/REPO/SUBDIR` via partial sparse checkout:
 
 ```sh
 tern plugin install github.com/forrestzhang/tern-agent-plugins/codebuddy/tern-plugin
-```
-
-此时如果也想用 `tern acp codebuddy` 或设置默认 Agent，需要让 `settings.json` 里存在指向适配器的 `agents.custom` 条目——最省事的做法是直接运行上面的 `install.mjs --from-github`（它会补齐这一步），或者在 Tern `Settings › Agents › Custom agents` 里添加：
-
-- `id`: `codebuddy`，`name`: `CodeBuddy`
-- `command`: `node` 的绝对路径（`which node` 的输出）
-- `args`: 指向插件缓存里的适配器路径，可在安装后运行以下命令查看准确路径：
-
-  ```sh
-  ls ~/.codebuddy/plugins/cache/codebuddy-tern/tern/*/dist/codebuddy-acp.mjs
-  ```
-
-### 安装后验证与启动
-
-```sh
-tern plugin list          # 应包含 codebuddy 0.1.2，状态“就绪”
-codebuddy plugin list     # 应包含 tern@codebuddy-tern，Status: enabled
-```
-
-启动方式（三选一）：
-
-1. Tern 命令面板 `⌘P` → 输入 `CodeBuddy` → `New CodeBuddy Chat`。
-2. Tern 终端里运行 `tern acp codebuddy`（或 `tern acp codebuddy --prompt "帮我跑通测试"`）。
-3. 打开 `Settings › Agents › Default` 选 `CodeBuddy`，然后按 `⇧⌘A`（New agent block）随时拉起。
-
-### 升级与卸载
-
-- **升级**（`--from-github` 安装）：
-  ```sh
-  codebuddy plugin marketplace update codebuddy-tern
-  codebuddy plugin update tern@codebuddy-tern
-  tern plugin install github.com/forrestzhang/tern-agent-plugins/codebuddy/tern-plugin --force
-  ```
-  更推荐直接重新下载并运行最新 `install.mjs`：`node scripts/install.mjs codebuddy --from-github forrestzhang/tern-agent-plugins`，它会刷新市场与 Tern 插件（`--force`），并把 `settings.json` 指向最新的非孤儿缓存适配器路径；若 `marketplace add` / `update` 或 `plugin install`（含回退 `update`）失败会直接报错退出、不改 `settings.json`，不会悄悄沿用旧缓存。
-  - **注意版本号规则**：CodeBuddy 插件缓存按 `version` 不可变存放。只有 `version` 递增时，缓存里的 `codebuddy-acp.mjs` / `mcp-server.mjs` / `hooks/` 等才会真正刷新；只推代码不升版本号时，重跑脚本（或手动 `codebuddy plugin update`）只会更新 Tern 伴侣插件的 `window.luau`，**不会**更新 CodeBuddy 缓存里的适配器和 MCP/Mod 代码。本地克隆安装则无此限制（`settings.json` 直接指向工作区 `codebuddy/dist/codebuddy-acp.mjs`）。
-- **卸载**：
-  - 本地克隆安装：`node scripts/uninstall.mjs codebuddy --codebuddy`（`--codebuddy` 表示同时卸载 CodeBuddy 侧的 `tern@codebuddy-tern` 插件，不加则只清理 Tern 侧）。
-  - `--from-github` 安装：
-    ```sh
-    node scripts/uninstall.mjs codebuddy --remote --codebuddy
-    # 若手头只有 /tmp/tern-install.mjs，用仓库内脚本或手动：
-    # tern plugin remove codebuddy
-    # codebuddy plugin uninstall tern@codebuddy-tern
-    ```
-
----
-
-## 2. 安装 Hermes 插件
-
-Hermes 目录（`hermes/`）提供 Tern 伴侣插件与一键安装脚本，让 Hermes 走自带的 `hermes acp` 在 Tern 原生聊天界面运行。
-
-### 前置条件：启用 Hermes 的 ACP 支持
-
-Hermes 的 ACP 适配器依赖 ACP Python extra。先运行检查：
-
-```sh
-hermes acp --check
-```
-
-若提示 ACP extra 未安装，按官方安装提示执行（Hermes 自带虚拟环境内同步 `acp` 依赖）：
-
-```sh
-cd ~/.hermes/hermes-agent && python -c "import pm; pm.sync_venv(['acp'], explicit=True)"
-```
-
-然后再次运行 `hermes acp --check` 确认通过。
-
-### 方式一：克隆仓库本地一键安装（推荐）
-
-```sh
-git clone https://github.com/forrestzhang/tern-agent-plugins.git
-cd <REPO>
-
-node scripts/install.mjs hermes
-# 等价于：node hermes/scripts/install.mjs
-```
-
-这个脚本（与 Hermes 子目录自带的脚本完全兼容）会：
-
-1. 检查 `hermes acp --check`（可用 `--skip-check` 跳过）。
-2. 把 `{ id: "hermes", name: "Hermes", command: <hermes 绝对路径>, args: ["acp"] }` 写入 Tern `settings.json` 的 `agents.custom`（原配置备份为 `settings.json.hermes-tern.bak`，安装状态记入 `hermes-tern-install.json`）。
-3. 执行 `tern plugin link <本目录>/hermes/tern-plugin` 链接 Tern 伴侣插件（插件 id 为 `hermes`）。
-4. 可选 `--shell-hook`：在 Tern shell 中直接敲 `hermes` 打开原生 ACP 聊天，敲 `hermes chat` 等子命令或加 `--skip-link` 参数可控。
-
-### 方式二：免克隆，从 GitHub 安装
-
-用统一根脚本的 `--from-github` 模式（无需克隆仓库）：
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/forrestzhang/tern-agent-plugins/main/scripts/install.mjs -o /tmp/tern-install.mjs
-node /tmp/tern-install.mjs hermes --from-github forrestzhang/tern-agent-plugins
-```
-
-它会：
-
-1. 执行 `tern plugin install github.com/forrestzhang/tern-agent-plugins/hermes/tern-plugin --force`（复制安装 Tern 伴侣插件到 Tern 插件目录）。
-2. 检查 `hermes acp --check` 并注册 Tern 自定义 Agent `hermes`（命令为 `hermes` 绝对路径 + 参数 `acp`），备份与卸载状态文件格式与本地模式一致。
-
-也可以完全只用 Tern 自带 CLI 安装伴侣插件部分：
-
-```sh
 tern plugin install github.com/forrestzhang/tern-agent-plugins/hermes/tern-plugin
 ```
 
-> 注意：单独执行 `tern plugin install` 后，Tern 命令面板里会出现 Hermes 命令，但它们内部调用的是 `tern acp hermes`，仍需要 `settings.json` 中有 `id = "hermes"` 的自定义 Agent 条目。补齐该条目的最简单办法就是运行上面的 `install.mjs hermes --from-github ...`（或手动在 `Settings › Agents › Custom agents` 添加：`id=hermes`、`command=<hermes 绝对路径>`、`args=["acp"]`）。
-
-### 安装后验证与启动
-
-```sh
-tern plugin list          # 应包含 hermes 0.2.0，状态“就绪”
-```
-
-- 命令面板 `⌘P` → 搜索 `Hermes`，可选 `New Hermes Chat`、`Hermes Chat in Split`、`Ask Hermes…`、`Ask Hermes in Split…`、`Continue Last Hermes Chat`、`Resume Hermes Session…`、`Hermes Terminal UI (TUI)` 共 7 个原生命令。
-- Tern 终端里运行 `tern acp hermes`（可带 `--prompt "…"`）。
-- `Settings › Agents › Default` 选 `Hermes`，按 `⇧⌘A` 新建原生 Hermes agent block。
-
-### 升级与卸载
-
-- **升级**：重新执行 `install.mjs`（本地模式会自动重链最新仓库内容；`--from-github` 模式会 `--force` 重新拉取 GitHub 最新副本）。脚本更新本身有改动时，先重新拉取最新 `scripts/install.mjs` 再运行。
-- **卸载**：
-  - 本地安装：`node scripts/uninstall.mjs hermes`（等价于 `node hermes/scripts/uninstall.mjs`），会精确恢复安装前的自定义 Agent 配置、解除链接并清理 shell 钩子。
-  - `--from-github` 安装：在克隆目录内运行 `node scripts/uninstall.mjs hermes --remote`，或手动执行：
-    ```sh
-    tern plugin remove hermes
-    ```
-    并在 Tern `Settings › Agents › Custom agents` 删除 `hermes` 条目（若安装前已有同名配置，从 `settings.json.hermes-tern.bak` 恢复）。
+> **Note**: The palette commands in these plugins invoke `tern acp codebuddy` / `tern acp hermes`, which **still require** the matching `agents.custom` entry in Tern's `settings.json`. To add that entry without re-running the full installer, open Tern **Settings › Agents › Custom agents** (or edit `settings.json` with Tern closed):
+>
+> - **CodeBuddy** (`command` = output of `which node`):
+>   - `id`: `codebuddy`, `name`: `CodeBuddy`
+>   - `args`: `["/Users/you/.codebuddy/plugins/cache/codebuddy-tern/tern/<version>/dist/codebuddy-acp.mjs"]` (find exact path with `ls ~/.codebuddy/plugins/cache/codebuddy-tern/tern/*/dist/codebuddy-acp.mjs`), or point to `<clone>/codebuddy/dist/codebuddy-acp.mjs` for a local clone.
+> - **Hermes**:
+>   - Manual minimal entry (plain ACP, without bridge session/skill fixes): `id`: `hermes`, `name`: `Hermes`, `command`: absolute `hermes` path (output of `which hermes`), `args`: `["acp"]`
+>   - Recommended full integration (bridge + `agent_command` + tests): run `scripts/install.mjs hermes` so the bridge runtime bootstrap and `env.HERMES_HOME` pin are generated correctly.
+>
+> **Remote windows (window on one machine, panes on another):** `window.luau` and `agent_command` are read from the **window (client) machine**, while `agents.custom` is read on the **host machine** by `tern acp` running in the pane. Installing/linking `hermes/tern-plugin` only on a remote host does not add palette commands or `ctrl+alt+h` to a client window. On the client, set `agent_command` to `tern acp hermes` (`Settings › Agents › Default` → `Custom command…`) and/or install `hermes/tern-plugin` into the client's plugins folder. On remote sessions `window.luau` runs plain `tern acp hermes` on the remote host (never the client's `HOME` or `Tern.app` binary).
 
 ---
 
-## 3. 通用排错与恢复
+## 5. Verify and launch
 
-1. **`tern acp codebuddy` / `tern acp hermes` 提示未知 agent**
-   检查 Tern `settings.json` 的 `agents.custom` 数组是否包含对应 `id`（用 `cat "$(dirname "$(tern plugin dir)")/settings.json"` 查看；macOS 默认路径为 `~/Library/Application Support/Tern/settings.json`）。
-2. **恢复误改的 Tern 设置**
-   安装脚本每次写 `settings.json` 前都会备份：CodeBuddy 对应 `settings.json.codebuddy-tern.bak`，Hermes 对应 `settings.json.hermes-tern.bak`。Tern 关闭时把对应 `.bak` 拷回 `settings.json` 即可完全回滚。
-   安装/卸载脚本在写入 `settings.json` 后会自动调用 Tern 的 `Reload settings`（`tern ctl plugins run reload_config`），让运行中的 Tern 立即加载新的 `agents.custom`，避免之后在 `Settings › …` 界面改任何偏好时用旧内存配置覆盖掉 `custom` 条目。若你**手工**编辑了 `settings.json` 且 Tern 正在运行，请先在命令面板运行一次 **Reload settings**，再去设置界面操作。
-   思考强度（Reasoning/thinking）：CodeBuddy 原生 ACP 聊天支持通过输入框旁的思考强度图标（点击循环）或 `⇧Tab` 切换；适配器以标准 `thought_level` 配置项（选项按当前模型 `supportedEfforts` 过滤）经 `set_config` 的 `thoughtLevel` 按会话下发给 CodeBuddy CLI，不会写入全局配置。切换模型时若原强度不被新模型支持，会自动重置为该模型的默认强度。
-3. **CodeBuddy 插件已装但 MCP 工具没出现**
-   在 CodeBuddy 会话内执行 `/reload-plugins` 或重启会话；`codebuddy plugin list` 确认 `tern@codebuddy-tern` 为 `enabled`；确认缓存目录下 `dist/mcp-server.mjs` 存在。
-4. **`hermes acp --check` 失败导致 Hermes 安装中止**
-   按输出提示同步 Hermes 的 ACP extra 后重试；如果只是想临时跳过检查（例如离线环境），给脚本加 `--skip-check`（本地与 `--from-github` 模式均支持）。详见 `hermes/README.md`。
-5. **`--from-github` 卡在 git clone 或 120 秒超时**
-   `tern plugin install` 与 `codebuddy plugin marketplace add` 都通过 **HTTPS**（`https://github.com/...`）克隆 GitHub，不走 SSH。若网络环境直连 `github.com:443` 需要走本地 HTTP 代理，请先设置代理环境变量再运行（`export HTTPS_PROXY=http://127.0.0.1:10808 HTTP_PROXY=http://127.0.0.1:10808`），或在 git 中为 GitHub 配置代理：`git config --global http.https://github.com.proxy http://127.0.0.1:10808`。
-6. **远程安装报 `Command failed: ... codebuddy plugin ...` 或提示 `marketplace` 已存在异常**
-   新版远程安装器在 `codebuddy` 市场/插件拉取失败时会直接中止且不写 `settings.json`。先运行 `codebuddy plugin marketplace list` 检查是否已有 `codebuddy-tern` 市场指向了其他旧本地路径；若有，用 `codebuddy plugin marketplace remove codebuddy-tern` 移除后再重跑 `--from-github`。
+### Checks
+
+```sh
+tern plugin list        # Expect codebuddy and/or hermes 0.3.0, window status ready ("就绪")
+codebuddy plugin list   # Expect tern@codebuddy-tern, Status: enabled (if CodeBuddy plugin installed)
+hermes acp --check      # Hermes only: Hermes ACP check OK
+```
+
+Confirm `agents.custom` in Tern's `settings.json` (`~/Library/Application Support/Tern/settings.json` on macOS, or `$(dirname "$(tern plugin dir)")/settings.json`) contains an entry with `id` equal to `codebuddy` and/or `hermes`. Restart or reload Tern if it was already open and does not pick up external settings changes immediately.
+
+### Ways to start a session
+
+- **Command Palette (`⌘P`)**: type `CodeBuddy` or `Hermes` and pick one of 7 commands:
+  - `New CodeBuddy Chat` / `New Hermes Chat`
+  - `CodeBuddy Chat in Split` / `Hermes Chat in Split`
+  - `Ask CodeBuddy…` / `Ask Hermes…`
+  - `Ask CodeBuddy in Split…` / `Ask Hermes in Split…`
+  - `Continue Last CodeBuddy Chat` / `Continue Last Hermes Chat` (`tern acp <agent> --continue`)
+  - `Resume CodeBuddy Session…` / `Resume Hermes Session…` (`tern acp <agent> --sessions`, native session picker)
+  - `CodeBuddy Terminal UI (TUI)` (`tern plain codebuddy`) / `Hermes Terminal UI (TUI)` (`tern plain hermes chat`)
+- **Tern terminal shell**:
+  ```sh
+  tern acp codebuddy
+  tern acp codebuddy --prompt "Run the test suite and summarize failures"
+  tern acp hermes --sessions
+  tern acp codebuddy --continue
+  ```
+  (Note: `tern acp` itself takes options like `--prompt`, `--continue`, and `--sessions`; it does not accept a bare `--help` flag. Model, effort, and permission mode can be changed in the native chat selectors.)
+- **Default agent**: `New agent block` (`⇧⌘A` / `Ctrl+Shift+A`) runs the window's `agent_command`. The Hermes installer sets `agent_command` to `tern acp hermes` on its host (`--no-default` skips). In **Settings › Agents › Default › Agent**, custom `agents.custom` ids are not dropdown options—choose `Custom command…` and enter `tern acp hermes` (or `tern acp codebuddy`). `New Hermes Chat` has default chord `ctrl+alt+h` in windows with the plugin loaded. Do not use plain `hermes` or `hermes acp` as `agent_command` (those open a terminal TUI or an unattached stdio server).
+- **Slash commands in Hermes native chat**: Tern handles `/model`, `/sessions`, `/new`, `/help`, `/quit` and 8 other commands client-side. Use `/sessions` (press Enter twice if typing `/session`, which first autocompletes to `/sessions`, or click the row) and **`All folders`** in the picker for sessions outside the current folder. Hermes skills advertised in `/` run through Hermes's gateway `command.dispatch`. See `hermes/README.md` for the full table.
+
+### Shell hook behavior (optional)
+
+When installed with `--shell-hook` (or `--shell-hook` appended to `scripts/install.mjs`):
+
+- Only active when `TERM_PROGRAM=tern` (running inside a Tern terminal pane).
+- **CodeBuddy**: falls back to the real CLI for `--version`/`-V`/`-v`, `--help`/`-h`, `-p`/`--print`, or `--acp` arguments, and whenever `CODEBUDDY_TERN_TUI=1` is set. Run `command codebuddy ...` to bypass the function explicitly.
+- **Hermes**: only intercepts bare `hermes` with **no arguments**. `hermes chat`, `hermes --help`, `hermes acp`, etc. always call the real CLI; `HERMES_TERN_TUI=1 hermes` also bypasses the wrapper.
+- After editing `.zshrc`/`.bashrc`, open a new Tern terminal or run `source ~/.zshrc`.
+
+---
+
+## 6. Upgrading
+
+### Local clone installs
+
+Pull the latest repository and re-run the installer. This refreshes the linked companion plugin, rebuilds `dist/` if dependencies are installed, and updates the registered adapter path and CodeBuddy plugin cache copy:
+
+```sh
+cd /path/to/tern-agent-plugins
+git pull
+node scripts/install.mjs codebuddy   # and/or: node scripts/install.mjs hermes
+```
+
+> Note: CodeBuddy materializes marketplace plugins into an immutable cache directory. Editing source files and running `npm run build` alone is not enough—re-run `node codebuddy/scripts/install.mjs` (or run `codebuddy --plugin-dir /path/to/codebuddy/codebuddy` during development).
+
+### `--from-github` installs
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/forrestzhang/tern-agent-plugins/main/scripts/install.mjs -o /tmp/tern-install.mjs
+node /tmp/tern-install.mjs codebuddy --from-github forrestzhang/tern-agent-plugins
+node /tmp/tern-install.mjs hermes --from-github forrestzhang/tern-agent-plugins
+```
+
+What re-running updates—and what it cannot update without a version bump:
+
+- **Always updated**: the Tern companion plugin (`tern plugin install ... --force` replaces the copied directory, so palette `window.luau` changes apply immediately), the CodeBuddy marketplace checkout (`marketplace update`), and the `agents.custom.codebuddy` adapter path in `settings.json` (re-pointed to the newest non-orphaned cache directory that contains `dist/codebuddy-acp.mjs`).
+- **Updated only when `version` is bumped**: the CodeBuddy plugin payload itself (`dist/codebuddy-acp.mjs` adapter, `dist/mcp-server.mjs`, Mod `hooks/`, skills, slash commands). CodeBuddy stores plugin files in an **immutable cache keyed by `version`**. If commits on GitHub keep the same `version`, re-running `--from-github`—and even a manual `codebuddy plugin update`—reports success but **leaves the cached `0.x.y` files unchanged**. You can end up with a new `window.luau` paired with an old adapter/MCP if you push CodeBuddy code changes without bumping `version`. For every CodeBuddy code change meant for `--from-github` users, bump `version` consistently in `codebuddy/.codebuddy-plugin/plugin.json`, `codebuddy/.codebuddy-plugin/marketplace.json`, root `.codebuddy-plugin/marketplace.json`, `codebuddy/package.json` (+ lockfile), `codebuddy/tern-plugin/plugin.toml`, and rebuild `dist/` (`node scripts/check.mjs` enforces version consistency).
+- **Fail-fast behavior**: `--from-github` CodeBuddy mode aborts with a non-zero exit and prints the underlying CLI error if `marketplace add`, `marketplace update`, or both `plugin install` and fallback `plugin update` fail—it never silently falls back to an old cache or reports `Ready!`. `settings.json` is not modified on such failures. (`--skip-codebuddy` explicitly opts out of CodeBuddy CLI calls and reuses an existing non-orphaned cache.)
+
+To update only the official CLI pieces manually (still subject to the version-keyed cache rule above):
+
+```sh
+codebuddy plugin marketplace update codebuddy-tern
+codebuddy plugin update tern@codebuddy-tern
+tern plugin install github.com/forrestzhang/tern-agent-plugins/codebuddy/tern-plugin --force
+# Then re-run install.mjs --from-github so settings.json points at the new non-orphaned cache version path.
+```
+
+---
+
+## 7. Uninstalling
+
+Always use `--remote` for uninstall if you installed with `--from-github` (and local mode if you installed from a clone). `scripts/uninstall.mjs` is also standalone for `--remote` runs, so you can download it directly if you don't have a clone:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/forrestzhang/tern-agent-plugins/main/scripts/uninstall.mjs -o /tmp/tern-uninstall.mjs
+```
+
+### CodeBuddy
+
+From a local clone (`--codebuddy` also uninstalls the CodeBuddy-side plugin; omit it to keep the CodeBuddy tools):
+
+```sh
+node scripts/uninstall.mjs codebuddy --codebuddy
+# Local uninstall delegates to codebuddy/scripts/uninstall.mjs:
+# unlinks Tern plugin, removes custom agent (restoring any prior one), removes shell hook.
+```
+
+From `--from-github` install:
+
+```sh
+node scripts/uninstall.mjs codebuddy --remote --codebuddy
+# or with a downloaded standalone script:
+# node /tmp/tern-uninstall.mjs codebuddy --remote --codebuddy
+```
+
+`--remote` removes the copied Tern plugin (`tern plugin remove` + `unlink`), restores `settings.json` `agents.custom` from `codebuddy-tern-install.json` (and deletes the state file), strips the managed shell hook from `.zshrc`/`.bashrc`, and—with `--codebuddy` (or `--codebuddy-package`)—runs `codebuddy plugin uninstall tern@codebuddy-tern`.
+
+### Hermes
+
+From a local clone (equivalent to `node hermes/scripts/uninstall.mjs`):
+
+```sh
+node scripts/uninstall.mjs hermes
+```
+
+From `--from-github` install:
+
+```sh
+node scripts/uninstall.mjs hermes --remote
+# or:
+# node /tmp/tern-uninstall.mjs hermes --remote
+```
+
+Uninstall removes the `hermes` custom agent from `settings.json` (restoring `previousCustomAgent` if one existed before install), unlinks/removes the companion plugin, cleans the `hermes()` shell hook, and removes `hermes-tern-install.json`. The `settings.json.hermes-tern.bak` backup file is intentionally left on disk.
+
+### Manual cleanup (if scripts are unavailable)
+
+```sh
+tern plugin remove codebuddy; tern plugin unlink codebuddy
+tern plugin remove hermes; tern plugin unlink hermes
+codebuddy plugin uninstall tern@codebuddy-tern   # optional
+```
+
+Then quit Tern and remove the `codebuddy` / `hermes` entries from `agents.custom` in `settings.json`, or restore a backup (`cp settings.json.codebuddy-tern.bak settings.json` / `cp settings.json.hermes-tern.bak settings.json`). Delete the `# >>> codebuddy-tern acp >>> … # <<<` and `# >>> hermes-tern acp >>> … # <<<` blocks from your shell rc files if you used `--shell-hook`.
+
+---
+
+## 8. Troubleshooting
+
+1. **`tern acp codebuddy` or `tern acp hermes` says unknown agent**
+   Check that `settings.json` in Tern's settings directory contains `agents.custom` with the matching `id`. Find the exact directory with `dirname "$(tern plugin dir)"` (macOS default: `~/Library/Application Support/Tern`). If you only installed via `codebuddy plugin install` or `tern plugin install`, run `scripts/install.mjs` (or add the custom agent entry manually in `Settings › Agents › Custom agents`).
+
+2. **Rolling back a broken `settings.json`**
+   Close Tern, then restore the timestamped-at-install backup:
+   - CodeBuddy: `settings.json.codebuddy-tern.bak`
+   - Hermes: `settings.json.hermes-tern.bak`
+   Both sit next to `settings.json` in Tern's settings directory.
+
+3. **CodeBuddy MCP tools or slash commands missing inside CodeBuddy**
+   Run `/reload-plugins` inside CodeBuddy or start a fresh session. Verify `codebuddy plugin list` shows `tern@codebuddy-tern` with `Status: enabled`, and check that `dist/mcp-server.mjs` exists under `~/.codebuddy/plugins/cache/codebuddy-tern/tern/<version>/` (or `<clone>/codebuddy/dist/` in local mode).
+
+4. **CodeBuddy chat in Tern shows `Authentication required`**
+   Log in by running `codebuddy` in a normal terminal first—the adapter reuses `~/.codebuddy` credentials. Avoid launching it in remote/headless sandboxes where `HOME` points to a temporary directory without your `~/.codebuddy` credentials.
+
+5. **`hermes acp --check` fails and blocks Hermes installation**
+   Sync the ACP extra as shown in [Prerequisites](#1-prerequisites), or pass `--skip-check` (supported in both local and `--from-github` modes) if you know ACP works in your environment.
+
+6. **Command Palette Hermes commands exist, but open an error / unknown agent**
+   You installed only `tern/tern-plugin` without the custom agent entry. Run `node scripts/install.mjs hermes` (or `--from-github` mode) to register `id: "hermes"`.
+
+7. **Debug logs for the CodeBuddy ACP adapter**
+   Set `CODEBUDDY_TERN_DEBUG=/tmp/cb-tern-acp.jsonl` in the environment launching the adapter (e.g. Tern) to log ACP `initialize`, `session/new`, `session/prompt` and CLI `result` frames as JSONL. Logs contain local paths and prompt text—delete them when done.
+
+8. **`--from-github` hangs on `git clone` or times out after 120 s**
+   `tern plugin install` and `codebuddy plugin marketplace add` use HTTPS to `github.com:443`, not SSH. Set `HTTPS_PROXY` / `HTTP_PROXY` (or `git config http.https://github.com.proxy`) for a network that requires a proxy—see the network note in [Prerequisites](#github-coordinates-and-fork-note).
+
+9. **Re-ran `--from-github` but CodeBuddy adapter/MCP changes did not appear, or install says `Command failed: ... codebuddy plugin ...`**
+   If you pushed changes without bumping `version`, CodeBuddy's version-keyed cache was not replaced—bump `version` and re-run `--from-github`. If `--from-github` exited non-zero with a `Command failed` message from a `codebuddy plugin` step, the marketplace or plugin fetch failed (often network/proxy related); `settings.json` was left untouched. Fix network/proxy settings (and make sure no `codebuddy-tern` marketplace pointing at a different local path is shadowing it via `codebuddy plugin marketplace list`) and re-run.
+
+---
+
+## 9. Verifying a checkout before or after install (developers)
+
+From the repository root:
+
+```sh
+node scripts/check.mjs                              # manifests, version consistency, prebuilt bundles
+node --test tests/remote-install.test.mjs tests/check-versions.test.mjs  # remote install / version sync tests (stub CLIs)
+node --test hermes/tests/install.test.mjs           # Hermes installer unit tests
+
+cd codebuddy
+npm ci                                              # only needed for typecheck/build/unit tests
+npm run typecheck
+codebuddy plugin validate .
+npm run test:unit
+npm run test:mod
+npm run test:mcp
+npm run test:tern                                   # isolated headless `tern serve`, never touches your windows
+```
+
+For Hermes, `tern plugin test hermes/tern-plugin` (run from the repo root) runs the companion plugin scenario in an isolated Tern instance. `cd hermes && npm test` runs unit + plugin scenario + a real end-to-end model prompt; it requires `hermes` installed, `node hermes/scripts/install.mjs` already run (the E2E types `tern acp hermes` against your user `settings.json`), and a working model provider, and it overwrites screenshots under `hermes/docs/images/`.

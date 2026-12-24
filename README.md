@@ -1,94 +1,95 @@
 # Tern Agent Plugins
 
-> **English installation guide: [`INSTALL.md`](./INSTALL.md)**
+> **中文说明（可选）: [`README.zh-CN.md`](./README.zh-CN.md)** · **Installation guide: [`docs/installation.md`](./docs/installation.md)** ([中文](./docs/installation.zh-CN.md))
 
-让主流 Coding Agent 在 **[Tern](https://docs.stencil.so/tern/)** 里获得**原生 coding agent 体验**（对标 Tern 内置的 omp / Claude Code / Codex 聊天界面）的插件合集。
+Plugins that give mainstream coding agents a **native coding-agent experience** in **[Tern](https://docs.stencil.so/tern/)** (on par with Tern's built-in omp / Claude Code / Codex chat interfaces).
 
-本仓库是一个 **monorepo**：每个 Coding Agent 一个顶层目录，目录内包含该 Agent 的扩展插件、Tern 伴侣插件（Tern 原生命令面板入口）以及一键安装/卸载脚本。
+This repository is a **monorepo**: one top-level directory per coding agent, containing that agent's extension plugin, Tern companion plugin (Tern Command Palette entries), and one-command install/uninstall scripts.
 
-## 支持矩阵
+## Support Matrix
 
-| 子目录 | 目标 Agent | Tern 原生聊天 | Agent 插件能力 | Tern 伴侣插件 |
+| Directory | Target Agent | Native Tern Chat | Agent Plugin Capabilities | Tern Companion Plugin |
 | --- | --- | --- | --- | --- |
-| [`codebuddy/`](./codebuddy/) | CodeBuddy Code CLI | ACP 适配器 `dist/codebuddy-acp.mjs`（原生 Diff/终端/审批卡/模型选择/上下文环/会话恢复） | CodeBuddy 官方插件 `tern`（14 个 Tern MCP 工具 + OSC 7501 状态 Mod + Skill + 4 个斜杠命令） | `codebuddy/tern-plugin`（插件 id：`codebuddy`） |
-| [`hermes/`](./hermes/) | Hermes Agent | Hermes 自带 `hermes acp` + Tern 原生 ACP 聊天（思考/工具卡、模型/思考强度/模式选择、上下文环、原生会话恢复） | Hermes 原生 TUI 自带 OSC 7501 状态上报（安装注册脚本与命令入口见 [`hermes/README.md`](./hermes/README.md)） | `hermes/tern-plugin`（插件 id：`hermes`） |
+| [`codebuddy/`](./codebuddy/) | CodeBuddy Code CLI | ACP adapter `dist/codebuddy-acp.mjs` (native Diff/terminal/approval cards, model picker, context ring, session resume) | Official CodeBuddy plugin `tern` (14 Tern MCP tools + OSC 7501 status Mod + Skill + 4 slash commands) | `codebuddy/tern-plugin` (plugin id: `codebuddy`) |
+| [`hermes/`](./hermes/) | Hermes Agent | Hermes built-in `hermes acp` + native Tern ACP chat (thinking/tool cards, model/thinking-effort/mode pickers, context ring, native session resume) | Hermes native TUI has built-in OSC 7501 status reporting (see [`hermes/README.md`](./hermes/README.md) for registration scripts and command entries) | `hermes/tern-plugin` (plugin id: `hermes`) |
 
-## 快速安装（完整说明见 [安装文档](./docs/installation.md)）
+## Quick Install (full details in the [Installation Guide](./docs/installation.md))
 
-> 本仓库 GitHub 地址为 `forrestzhang/tern-agent-plugins`。如果你是 Fork 后部署，请把下面命令中的 `forrestzhang/tern-agent-plugins` 换成你自己的 `<owner>/<repo>`。
+> The GitHub repository is `forrestzhang/tern-agent-plugins`. If you deploy from a fork, replace `forrestzhang/tern-agent-plugins` below with your own `<owner>/<repo>`.
 
-### 从 GitHub 直接安装（免克隆仓库）
+### Install Directly from GitHub (no clone required)
 
 ```sh
-# 下载统一安装脚本（或 clone 仓库后直接用本地脚本）
+# Download the unified installer (or clone the repo and use the local script)
 curl -fsSL https://raw.githubusercontent.com/forrestzhang/tern-agent-plugins/main/scripts/install.mjs -o /tmp/tern-install.mjs
 
-# 安装 CodeBuddy（CodeBuddy 插件 + Tern 原生命令插件 + Tern 自定义 ACP Agent 注册）
+# Install CodeBuddy (CodeBuddy plugin + Tern companion plugin + Tern custom ACP agent registration)
 node /tmp/tern-install.mjs codebuddy --from-github forrestzhang/tern-agent-plugins
 
-# 安装 Hermes（Tern 原生命令插件 + Tern 自定义 ACP Agent 注册）
+# Install Hermes (Tern companion plugin + Tern custom ACP agent registration)
 node /tmp/tern-install.mjs hermes --from-github forrestzhang/tern-agent-plugins
 ```
 
-也可只用各宿主官方包管理器分步安装（比如只要 CodeBuddy 插件的 MCP 工具，不要 Tern 聊天侧）：
+You can also install step by step with each host's official package manager (for example, if you only want the CodeBuddy plugin's MCP tools without the Tern chat side):
 
 ```sh
-# 1) CodeBuddy 官方插件（MCP 工具、OSC 7501 状态上报、Skill、斜杠命令）
+# 1) Official CodeBuddy plugin (MCP tools, OSC 7501 status reporting, Skill, slash commands)
 codebuddy plugin marketplace add forrestzhang/tern-agent-plugins
 codebuddy plugin install tern@codebuddy-tern
 
-# 2) 任意 Tern 伴侣插件（Tern 支持 github.com/OWNER/REPO/子目录 稀疏安装）
+# 2) Any Tern companion plugin (Tern supports sparse install from github.com/OWNER/REPO/subdir)
 tern plugin install github.com/forrestzhang/tern-agent-plugins/codebuddy/tern-plugin
 tern plugin install github.com/forrestzhang/tern-agent-plugins/hermes/tern-plugin
 ```
 
-### 克隆仓库本地一键安装（开发者推荐）
+### Local One-Command Install from a Clone (recommended for developers)
 
 ```sh
 git clone https://github.com/forrestzhang/tern-agent-plugins.git
 cd <REPO>
 
-node scripts/install.mjs codebuddy        # 可加 --shell-hook（在 Tern shell 里直接敲 codebuddy 也走原生聊天）
+node scripts/install.mjs codebuddy        # optional --shell-hook (typing codebuddy inside a Tern shell also opens native chat)
 node scripts/install.mjs hermes
 ```
 
-### 启动
+### Launching
 
-- **Tern 命令面板（`⌘P`）**：搜索 `CodeBuddy` 或 `Hermes` → 选 `New … Chat`（或 `Chat in Split`、`Ask …`）。
-- **Tern 终端**：`tern acp codebuddy` 或 `tern acp hermes`（可加 `--prompt "…"`、`--sessions`、`--continue`）。
-- **设为 Tern 默认 Agent**：`Settings › Agents › Default` 选 `CodeBuddy` 或 `Hermes`，之后按 `⇧⌘A`（New agent block）就直接用它。
+- **Tern Command Palette (`⌘P`)**: search `CodeBuddy` or `Hermes` → pick `New … Chat` (or `Chat in Split`, `Ask …`).
+- **Tern terminal**: `tern acp codebuddy` or `tern acp hermes` (optional `--prompt "…"`, `--sessions`, `--continue`).
+- **Default agent / shortcut (`⇧⌘A`, `Ctrl+Shift+A`)**: `New agent block` runs the window's `agent_command`. The Hermes installer sets `agent_command` to `tern acp hermes` on the machine where it runs (`--no-default` to skip). In `Settings › Agents › Default` custom agents are not dropdown rows—pick `Custom command…` and enter `tern acp hermes` (or `tern acp codebuddy` for CodeBuddy). `New Hermes Chat` also has default chord `ctrl+alt+h` in windows that load the Hermes plugin.
+- **Remote windows** (window on another machine, panes on this host): Tern loads `window.luau` and `agent_command` from the **window (client) machine**, and `agents.custom` from the **host machine**. Set `agent_command` to `tern acp hermes` on the client and/or install `hermes/tern-plugin` on the client. See [`hermes/README.md`](./hermes/README.md#3-default-shortcut-ctrlshifta--a-and-remote-windows).
 
-## 仓库结构
+## Repository Layout
 
 ```text
 tern-agent-plugins/
 ├── .codebuddy-plugin/
-│   └── marketplace.json          # CodeBuddy 根级市场清单（plugins[].source 指向 ./codebuddy）
-├── .github/workflows/ci.yml      # CI：一致性检查、各子插件测试与预构建产物新鲜度校验
-├── codebuddy/                    # CodeBuddy 集成（独立 npm 包，构建、测试自包含）
-│   ├── .codebuddy-plugin/        #   CodeBuddy plugin.json（name: "tern"）
-│   ├── src/                      #   ACP 适配器、stream-json 客户端、工具映射、MCP 服务
-│   ├── hooks/                    #   OSC 7501 状态桥 Mod
-│   ├── dist/                     #   预构建产物（提交到 Git，GitHub 安装免构建）
-│   ├── tern-plugin/              #   Tern 原生插件（plugin.toml + window.luau）
-│   └── scripts/                  #   build / install / uninstall / 测试
-├── hermes/                       # Hermes 集成（自包含子包）
-│   ├── tern-plugin/              #   Tern 原生插件（plugin.toml + window.luau）
+│   └── marketplace.json          # CodeBuddy root marketplace manifest (plugins[].source points to ./codebuddy)
+├── .github/workflows/ci.yml      # CI: consistency checks, sub-plugin tests, prebuilt bundle freshness checks
+├── codebuddy/                    # CodeBuddy integration (self-contained npm package with its own build and tests)
+│   ├── .codebuddy-plugin/        #   CodeBuddy plugin.json (name: "tern")
+│   ├── src/                      #   ACP adapter, stream-json client, tool mapping, MCP server
+│   ├── hooks/                    #   OSC 7501 status bridge Mod
+│   ├── dist/                     #   Prebuilt bundles (committed to Git so GitHub installs need no build)
+│   ├── tern-plugin/              #   Tern native plugin (plugin.toml + window.luau)
+│   └── scripts/                  #   build / install / uninstall / tests
+├── hermes/                       # Hermes integration (self-contained subpackage)
+│   ├── tern-plugin/              #   Tern native plugin (plugin.toml + window.luau)
 │   ├── scripts/                  #   install.mjs / uninstall.mjs
-│   └── tests/                    #   安装逻辑单元测试
+│   └── tests/                    #   Unit tests for install logic
 ├── docs/
-│   ├── installation.md           # 完整安装、升级、卸载与排错文档（CodeBuddy + Hermes）
-│   └── monorepo.md               # 在 GitHub 上维护本 monorepo 的结构规范与发版流程
+│   ├── installation.md           # Full installation, upgrade, uninstall, and troubleshooting guide (plus installation.zh-CN.md)
+│   └── monorepo.md               # Structure conventions and release workflow for maintaining this monorepo
 ├── scripts/
-│   ├── install.mjs               # 根级统一安装入口（本地模式 + --from-github 免克隆模式）
-│   ├── uninstall.mjs             # 根级统一卸载入口
-│   └── check.mjs                 # 仓库一致性自检
-└── CONTRIBUTING.md               # 贡献与发版约定
+│   ├── install.mjs               # Root unified installer (local mode + --from-github clone-free mode)
+│   ├── uninstall.mjs             # Root unified uninstaller
+│   └── check.mjs                 # Repository consistency check
+└── CONTRIBUTING.md               # Contribution and release conventions
 ```
 
-## 维护文档
+## Maintenance Docs
 
-- 为什么用 monorepo 而不是每个 Agent 拆一个仓库、目录如何演进、如何提交预构建产物、如何发版、如何接入第 3 个 Agent：见 **[`docs/monorepo.md`](./docs/monorepo.md)**。
+- Why a monorepo instead of one repo per agent, how directories evolve, how prebuilt bundles are committed, how releases are cut, and how to add a third agent: see **[`docs/monorepo.md`](./docs/monorepo.md)**.
 
 ## License
 

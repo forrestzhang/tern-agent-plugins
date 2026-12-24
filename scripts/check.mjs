@@ -101,7 +101,7 @@ for (const f of ['codebuddy-acp.mjs', 'mcp-server.mjs', 'surface-host.mjs']) {
   else ok(`prebuilt bundle codebuddy/dist/${f}`);
 }
 
-for (const doc of ['README.md', 'INSTALL.md', 'LICENSE', 'docs/installation.md']) {
+for (const doc of ['README.md', 'LICENSE', 'docs/installation.md']) {
   if (!fs.existsSync(path.join(root, doc))) errors.push(`Missing ${doc}`);
 }
 
