@@ -290,3 +290,82 @@ test('auto compact boundary in a normal turn emits divider without swallowing mo
   assert.ok(updates.some((u) => u.update.sessionUpdate === 'agent_message_chunk' && u.update.content.text === 'continuing'));
   assert.ok(updates.some((u) => u.update.sessionUpdate === 'usage_update' && u.update.used === 2000));
 });
+
+test('available_commands includes local and plugin slash commands before first turn and merges system init', async (t) => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const root = mkdtempSync(join(tmpdir(), 'cb-commands-'));
+  const configHome = join(root, 'config');
+  const cwd = join(root, 'proj');
+  const pluginDir = join(root, 'plugin');
+  mkdirSync(join(configHome, 'commands'), { recursive: true });
+  mkdirSync(join(configHome, 'plugins'), { recursive: true });
+  mkdirSync(join(cwd, '.codebuddy', 'commands'), { recursive: true });
+  mkdirSync(join(pluginDir, 'commands'), { recursive: true });
+  writeFileSync(join(configHome, 'commands', 'gsd-test.md'), '---\ndescription: "Run GSD test"\nargument-hint: "[phase]"\n---\nbody');
+  writeFileSync(join(cwd, '.codebuddy', 'commands', 'proj-cmd.md'), '---\ndescription: "Project command"\n---\nbody');
+  writeFileSync(join(pluginDir, 'commands', 'open.md'), '---\ndescription: "Open Tern"\n---\nbody');
+  writeFileSync(join(configHome, 'commands', 'block.md'), '---\ndescription: |\n  multi line description\n---\nbody');
+  const symlinkTargetDir = join(root, 'symlink-target');
+  mkdirSync(symlinkTargetDir);
+  writeFileSync(join(symlinkTargetDir, 'linked.md'), '---\ndescription: "Symlinked command"\n---\nbody');
+  const { symlinkSync } = await import('node:fs');
+  symlinkSync(symlinkTargetDir, join(configHome, 'commands', 'linked-dir'));
+  symlinkSync(join(symlinkTargetDir, 'linked.md'), join(configHome, 'commands', 'alias-link.md'));
+  symlinkSync(configHome, join(configHome, 'commands', 'loop-back')); // cycle: must not hang or crash
+  writeFileSync(join(configHome, 'settings.json'), JSON.stringify({ enabledPlugins: { 'fakeplug@test': true } }));
+  writeFileSync(join(configHome, 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins: { 'fakeplug@test': [{ installPath: pluginDir }] } }));
+
+  const prevConfigDir = process.env.CODEBUDDY_CONFIG_DIR;
+  process.env.CODEBUDDY_CONFIG_DIR = configHome;
+  const origInitializeAfterStubs = (installPromptScript(t, async (onMessage) => {
+    onMessage({ type: 'system', subtype: 'init', model: 'kimi-test', permissionMode: 'default', slash_commands: ['help', 'gsd-test', 'extra-from-cli'] });
+    onMessage({ type: 'result', subtype: 'success', is_error: false, result: 'ok', usage: { input_tokens: 1, output_tokens: 1 } });
+  }), CodeBuddyStreamClient.prototype.initialize);
+  t.after(() => {
+    CodeBuddyStreamClient.prototype.initialize = origInitializeAfterStubs;
+    if (prevConfigDir === undefined) delete process.env.CODEBUDDY_CONFIG_DIR;
+    else process.env.CODEBUDDY_CONFIG_DIR = prevConfigDir;
+    rmSync(root, { recursive: true, force: true });
+  });
+  CodeBuddyStreamClient.prototype.initialize = async function () {
+    return {
+      currentModelId: 'kimi-test', models: [{ id: 'kimi-test', name: 'Kimi Test' }],
+      commands: [{ name: '/help', description: 'Show help' }],
+    };
+  };
+  const waitFor = async (cond, timeoutMs = 2000) => {
+    const start = Date.now();
+    while (!cond()) {
+      if (Date.now() - start > timeoutMs) throw new Error('waitFor timed out');
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+  const { agent, updates } = makeAgent();
+  await agent.initialize({ protocolVersion: 1, clientCapabilities: {} });
+  const s = await agent.newSession({ cwd, mcpServers: [] });
+  await waitFor(() => updates.some((u) => u.update.sessionUpdate === 'available_commands_update'));
+
+  const initialPush = updates.filter((u) => u.update.sessionUpdate === 'available_commands_update').pop();
+  assert.ok(initialPush, 'pushes available_commands_update before first prompt');
+  const initialNames = initialPush.update.availableCommands.map((c) => c.name);
+  assert.ok(initialNames.includes('help'));
+  assert.ok(initialNames.includes('gsd-test'));
+  assert.ok(initialNames.includes('proj-cmd'));
+  assert.ok(initialNames.includes('fakeplug:open'));
+  assert.ok(initialNames.includes('linked-dir:linked'), 'follows symlinked command directories');
+  assert.ok(initialNames.includes('alias-link'), 'follows symlinked .md files');
+  assert.equal(initialNames.filter((n) => n === 'gsd-test').length, 1, 'cycle symlink must not duplicate commands');
+  assert.equal(initialPush.update.availableCommands.find((c) => c.name === 'block').description, 'block');
+  assert.equal(initialPush.update.availableCommands.find((c) => c.name === 'gsd-test').description, 'Run GSD test');
+  assert.equal(initialPush.update.availableCommands.find((c) => c.name === 'gsd-test').input.hint, '[phase]');
+
+  await agent.prompt({ sessionId: s.sessionId, prompt: [{ type: 'text', text: 'hi' }] });
+  await waitFor(() => updates.filter((u) => u.update.sessionUpdate === 'available_commands_update').pop()?.update.availableCommands.some((c) => c.name === 'extra-from-cli'));
+  const afterInitPush = updates.filter((u) => u.update.sessionUpdate === 'available_commands_update').pop();
+  const afterNames = afterInitPush.update.availableCommands.map((c) => c.name);
+  assert.ok(afterNames.includes('extra-from-cli'), 'merges slash_commands arriving at system.init');
+  assert.equal(afterNames.filter((n) => n === 'gsd-test').length, 1);
+  assert.equal(afterInitPush.update.availableCommands.find((c) => c.name === 'gsd-test').description, 'Run GSD test');
+  agent.dispose();
+});

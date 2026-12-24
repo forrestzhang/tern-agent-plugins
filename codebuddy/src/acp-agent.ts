@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
-import { open, readdir, stat } from 'node:fs/promises';
+import { basename, join, sep } from 'node:path';
+import { open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { appendFileSync } from 'node:fs';
 import {
   PROTOCOL_VERSION,
@@ -266,6 +266,107 @@ function parseCommands(initResp: Record<string, unknown>, slashCommands: string[
     if (clean && !out.has(clean)) out.set(clean, { name: clean, description: clean });
   }
   return [...out.values()];
+}
+
+function mergeCommands(base: AvailableCommandInfo[], extra: AvailableCommandInfo[]): AvailableCommandInfo[] {
+  const out = new Map<string, AvailableCommandInfo>();
+  for (const c of [...base, ...extra]) {
+    if (!c.name) continue;
+    if (!out.has(c.name)) out.set(c.name, c);
+  }
+  return [...out.values()];
+}
+
+function parseFrontmatterField(frontmatter: string, field: string): string | undefined {
+  const m = frontmatter.match(new RegExp(`^${field}:\\s*(.+)$`, 'm'));
+  if (!m) return undefined;
+  let v = m[1].trim();
+  if (/^[|>][+-]?$/.test(v)) return undefined;
+  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+    v = v.slice(1, -1).replace(/\\"/g, '"');
+  }
+  return v || undefined;
+}
+
+async function scanCommandsDir(
+  dir: string,
+  prefix = '',
+  seen: Set<string> = new Set(),
+  depth = 0,
+  subPath = '',
+): Promise<AvailableCommandInfo[]> {
+  if (depth > 8) return [];
+  let realDir: string;
+  let entries: import('node:fs').Dirent[];
+  try {
+    realDir = await realpath(dir);
+    if (seen.has(realDir)) return [];
+    seen.add(realDir);
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const out: AvailableCommandInfo[] = [];
+  for (const e of entries) {
+    const full = join(dir, e.name);
+    let isDir = e.isDirectory();
+    let isFile = e.isFile();
+    if (e.isSymbolicLink()) {
+      try {
+        const st = await stat(full);
+        isDir = st.isDirectory();
+        isFile = st.isFile();
+      } catch { continue; }
+    }
+    if (isDir) {
+      out.push(...await scanCommandsDir(full, prefix, seen, depth + 1, subPath ? join(subPath, e.name) : e.name));
+      continue;
+    }
+    if (!isFile || !e.name.endsWith('.md')) continue;
+    const stem = (subPath ? `${subPath.split(sep).join(':')}:` : '') + e.name.slice(0, -3);
+    const name = prefix ? `${prefix}:${stem}` : stem;
+    if (!name) continue;
+    let description = name;
+    let input: { hint: string } | undefined;
+    try {
+      const raw = await readFile(full, 'utf8');
+      const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+      if (fm) {
+        if (parseFrontmatterField(fm[1], 'user-invocable') === 'false') continue;
+        description = parseFrontmatterField(fm[1], 'description') ?? name;
+        const hint = parseFrontmatterField(fm[1], 'argument-hint');
+        if (hint) input = { hint };
+      }
+    } catch { /* fallback to bare name */ }
+    out.push({ name, description, ...(input ? { input } : {}) });
+  }
+  return out;
+}
+
+async function collectLocalCommands(cwd: string, additionalDirectories: string[]): Promise<AvailableCommandInfo[]> {
+  const configHome = process.env.CODEBUDDY_CONFIG_DIR || join(homedir(), '.codebuddy');
+  const out: AvailableCommandInfo[] = [];
+  for (const dir of [...additionalDirectories, cwd].map((d) => join(d, '.codebuddy', 'commands'))) {
+    out.push(...await scanCommandsDir(dir));
+  }
+  out.push(...await scanCommandsDir(join(configHome, 'commands')));
+
+  try {
+    const settings = JSON.parse(await readFile(join(configHome, 'settings.json'), 'utf8'));
+    const enabled = isRecord(settings.enabledPlugins) ? settings.enabledPlugins : {};
+    const installedRaw = JSON.parse(await readFile(join(configHome, 'plugins', 'installed_plugins.json'), 'utf8'));
+    const plugins = isRecord(installedRaw.plugins) ? installedRaw.plugins : {};
+    for (const [key, on] of Object.entries(enabled)) {
+      if (on !== true) continue;
+      const records = plugins[key];
+      if (!Array.isArray(records) || !records.length) continue;
+      const installPath = asString(records[records.length - 1]?.installPath);
+      if (!installPath) continue;
+      const pluginName = key.split('@')[0] || basename(installPath);
+      out.push(...await scanCommandsDir(join(installPath, 'commands'), pluginName));
+    }
+  } catch { /* plugin commands are best-effort */ }
+  return out;
 }
 
 function contextWindowFor(modelId: string | undefined, models: ModelOption[], lastSize: number): number {
@@ -620,7 +721,7 @@ export class CodebuddyAcpAgent implements Agent {
       catalogModels = parseModelCatalog(gm, state.currentModelId);
     } catch { /* model metadata enrichment is optional */ }
     state.models = catalogModels.length ? catalogModels : parseModels(initResp, state.currentModelId, rawModels);
-    state.commands = parseCommands(initResp);
+    state.commands = mergeCommands(parseCommands(initResp), await collectLocalCommands(opts.cwd, opts.additionalDirectories));
 
     this.sessions.set(state.acpSessionId, state);
     this.scheduleModelCatalogRefresh(state);
@@ -915,7 +1016,7 @@ export class CodebuddyAcpAgent implements Agent {
         if (mode && DEFAULT_MODES.availableModes.some((m) => m.id === mode)) s.currentModeId = mode;
         const slash = Array.isArray(msg.slash_commands) ? msg.slash_commands.filter((x): x is string => typeof x === 'string') : [];
         const cmds = parseCommands({}, slash);
-        if (cmds.length) s.commands = s.commands.length ? s.commands : cmds;
+        if (cmds.length) s.commands = mergeCommands(s.commands, cmds);
         await this.notify(s.acpSessionId, { sessionUpdate: 'config_option_update', configOptions: this.buildConfigOptions(s) });
         await this.emitCommands(s);
       } else if (msg.subtype === 'usage_update' && isRecord(msg._meta)) {

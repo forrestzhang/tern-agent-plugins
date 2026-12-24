@@ -76,7 +76,7 @@ try {
     await sleep(600);
     const t = await ctl('tree');
     const strs = collectStrings(t);
-    if (strs.some((s) => s.includes('向 CodeBuddy 提问')) && !strs.some((s) => s.includes('启动失败'))) {
+    if (strs.some((s) => s.includes('向 CodeBuddy 提问') || s.includes('Ask CodeBuddy')) && !strs.some((s) => s.includes('启动失败'))) {
       chatOpen = true;
       break;
     }
