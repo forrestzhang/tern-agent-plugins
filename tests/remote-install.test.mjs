@@ -239,9 +239,54 @@ test('remote Hermes install still works and records custom agent', () => {
   try {
     const r = sb.runInstall('hermes', ['--from-github', 'acme/plugins', '--skip-check']);
     assert.equal(r.status, 0, r.stderr);
-    const h = sb.readSettings().agents.custom.find((a) => a.id === 'hermes');
+    const s = sb.readSettings();
+    const h = s.agents.custom.find((a) => a.id === 'hermes');
     assert.ok(h && JSON.stringify(h.args) === JSON.stringify(['acp']));
     assert.ok(fs.existsSync(path.join(sb.ternCfg, 'plugins', 'hermes', 'plugin.toml')));
+    assert.ok(s.agent_command && s.agent_command.includes('tern acp hermes'), `expected agent_command for Hermes, got ${s.agent_command}`);
+  } finally {
+    fs.rmSync(sb.dir, { recursive: true, force: true });
+  }
+});
+
+test('remote Hermes --no-default leaves agent_command untouched', () => {
+  const sb = makeSandbox({ settings: { agent_command: 'omp', agents: { custom: [] } } });
+  try {
+    const r = sb.runInstall('hermes', ['--from-github', 'acme/plugins', '--skip-check', '--no-default']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(sb.readSettings().agent_command, 'omp');
+  } finally {
+    fs.rmSync(sb.dir, { recursive: true, force: true });
+  }
+});
+
+test('remote Hermes registers bridge launch when plugin ships acp_bridge.py and runtime resolves', () => {
+  const sb = makeSandbox();
+  try {
+    // Pre-place bridge file: stub `tern plugin install` mkdirSyncs without wiping existing files.
+    const plugDir = path.join(sb.ternCfg, 'plugins', 'hermes');
+    fs.mkdirSync(plugDir, { recursive: true });
+    fs.writeFileSync(path.join(plugDir, 'acp_bridge.py'), '# test bridge\n');
+    const nodeStub = path.join(sb.dir, 'fake-python');
+    fs.writeFileSync(nodeStub, '#!/usr/bin/env node\nprocess.exit(0);\n', { mode: 0o755 });
+    const fakeCode = "import runpy\n# import hermes_bootstrap\nrunpy.run_module('acp_adapter.entry')";
+    const hermesStub = path.join(sb.dir, 'bin', 'hermes');
+    fs.writeFileSync(hermesStub, `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === '--print-runtime-command') {
+  console.log(JSON.stringify([${JSON.stringify(nodeStub)}, '-I', '-c', ${JSON.stringify(fakeCode)}]));
+}
+process.exit(0);
+`, { mode: 0o755 });
+
+    const r = sb.runInstall('hermes', ['--from-github', 'acme/plugins', '--skip-check']);
+    assert.equal(r.status, 0, r.stderr);
+    const h = sb.readSettings().agents.custom.find((a) => a.id === 'hermes');
+    assert.equal(h.command, nodeStub);
+    assert.equal(h.args[0], '-I');
+    assert.equal(h.args[1], '-B');
+    assert.ok(h.args[3].includes('runpy.run_path('), 'bridge run_path should be spliced');
+    assert.ok(h.args[3].includes(path.join(plugDir, 'acp_bridge.py')), 'bridge path should point at installed plugin copy');
   } finally {
     fs.rmSync(sb.dir, { recursive: true, force: true });
   }

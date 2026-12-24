@@ -9,12 +9,17 @@ import {
   BACKUP_SUFFIX,
   SHELL_BEGIN,
   SHELL_END,
+  buildBridgeCommand,
   checkHermesAcp,
+  defaultAgentCommand,
   findExecutable,
   installShellHook,
   loadSettings,
   registerAgent,
+  registerDefaultAgent,
   removeAgent,
+  removeDefaultAgent,
+  resolveHermesAcpLaunch,
   resolveHermesBin,
   ternConfigDir,
   uninstallShellHook,
@@ -67,6 +72,39 @@ describe('custom agent registration', () => {
     ])
   })
 
+  it('registers a structured bridge launch {command, args}', () => {
+    const next = registerAgent({}, { command: '/py/python3', args: ['-I', '-c', 'code'] })
+    assert.deepEqual(next.agents.custom, [
+      { id: 'hermes', name: 'Hermes', command: '/py/python3', args: ['-I', '-c', 'code'] }
+    ])
+  })
+
+  it('builds bridge command from runtime command and resolves it with fallback', () => {
+    const bridgePath = path.join(tempDir(), 'acp_bridge.py')
+    fs.writeFileSync(bridgePath, '# bridge\n', 'utf8')
+    const rawCode = "import os, sys, runpy; sys.path.insert(0, '/checkout'); import hermes_bootstrap; runpy.run_module('acp_adapter.entry', run_name='__main__')"
+    const built = buildBridgeCommand(['/rt/python3', '-I', '-c', rawCode], bridgePath)
+    assert.equal(built.command, '/rt/python3')
+    assert.deepEqual(built.args.slice(0, 3), ['-I', '-B', '-c'])
+    assert.ok(built.args[3].includes('runpy.run_path('))
+    assert.ok(built.args[3].includes(bridgePath))
+    assert.ok(!built.args[3].includes("runpy.run_module('acp_adapter.entry'"))
+    // Profile home override must run after hermes_bootstrap (root runtime) and before bridge entry
+    assert.ok(built.args[3].indexOf("os.environ['HERMES_HOME'] =") > built.args[3].indexOf('import hermes_bootstrap;'))
+    assert.ok(built.args[3].indexOf("os.environ['HERMES_HOME'] =") < built.args[3].indexOf('runpy.run_path('))
+
+    const fakeRun = () => ({ status: 0, stdout: JSON.stringify(['/rt/python3', '-I', '-c', rawCode]) })
+    const resolved = resolveHermesAcpLaunch('/bin/hermes', bridgePath, { run: fakeRun, env: { HOME: '/Users/real', HERMES_HOME: '/Users/real/.hermes/profiles/work' } })
+    assert.equal(resolved.bridge, true)
+    assert.equal(resolved.command, '/rt/python3')
+    assert.deepEqual(resolved.env, { HERMES_HOME: '/Users/real/.hermes' })
+    const badRun = () => ({ status: 1, stdout: '' })
+    assert.deepEqual(resolveHermesAcpLaunch('/bin/hermes', bridgePath, { run: badRun }), {
+      command: '/bin/hermes', args: ['acp'], bridge: false
+    })
+    assert.equal(resolveHermesAcpLaunch('/bin/hermes', '/missing/bridge.py', { run: fakeRun }).bridge, false)
+  })
+
   it('removes only hermes and restores a previous entry', () => {
     const previous = { id: 'hermes', name: 'Custom Hermes', command: '/custom/hermes', args: ['acp', '--yolo'] }
     const settings = {
@@ -82,6 +120,27 @@ describe('custom agent registration', () => {
     const restored = removeAgent(settings, previous)
     assert.deepEqual(restored.agents.custom.map(entry => entry.id), ['codebuddy', 'hermes'])
     assert.equal(restored.agents.custom[1].command, '/custom/hermes')
+  })
+})
+
+describe('default agent command', () => {
+  it('sets and restores agent_command without clobbering later user edits', () => {
+    const settings = { agents: { custom: [] } }
+    const applied = defaultAgentCommand({ TERN_CONFIG_DIR: '/tmp/cfg with space' })
+    assert.equal(applied, "TERN_CONFIG_DIR='/tmp/cfg with space' tern acp hermes")
+    assert.equal(defaultAgentCommand({}), 'tern acp hermes')
+
+    const next = registerDefaultAgent(settings, applied)
+    assert.equal(next.agent_command, applied)
+    assert.equal(settings.agent_command, undefined)
+
+    const removed = removeDefaultAgent(next, { previousHadAgentCommand: false, appliedAgentCommand: applied })
+    assert.equal('agent_command' in removed, false)
+
+    const priorSettings = { agent_command: 'omp' }
+    const afterUserEdit = { ...next, agent_command: 'claude' }
+    assert.equal(removeDefaultAgent(afterUserEdit, { previousHadAgentCommand: true, previousAgentCommand: 'omp', appliedAgentCommand: applied }).agent_command, 'claude')
+    assert.equal(removeDefaultAgent(registerDefaultAgent(priorSettings, applied), { previousHadAgentCommand: true, previousAgentCommand: 'omp', appliedAgentCommand: applied }).agent_command, 'omp')
   })
 })
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Install Hermes as a native Tern ACP agent:
-//   1. registers custom agent "hermes" -> `<hermes> acp` in Tern settings.json
-//   2. links this package's Tern companion plugin (`tern plugin link`)
-//   3. optional --shell-hook: bare `hermes` in a Tern shell opens native ACP chat.
+//   1. registers custom agent "hermes" in Tern settings.json (via the bundled Tern ACP bridge when supported)
+//   2. sets Tern's default agent command (`agent_command`) to `tern acp hermes` unless --no-default
+//   3. links this package's Tern companion plugin (`tern plugin link`)
+//   4. optional --shell-hook: bare `hermes` in a Tern shell opens native ACP chat.
 
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -14,9 +15,13 @@ import {
   BACKUP_SUFFIX,
   STATE_FILE,
   checkHermesAcp,
+  checkHermesBridge,
+  defaultAgentCommand,
   installShellHook,
   loadSettings,
   registerAgent,
+  registerDefaultAgent,
+  resolveHermesAcpLaunch,
   resolveHermesBin,
   resolveShellFiles,
   resolveTernBin,
@@ -38,7 +43,8 @@ if (has('--help') || has('-h')) {
 Options:
   --hermes <path>   Hermes launcher to register (default: HERMES_BIN, PATH, ~/.local/bin/hermes)
   --shell-hook      Add a Tern-only \`hermes\` shell wrapper to ~/.zshrc and ~/.bashrc
-  --skip-check      Skip \`hermes acp --check\`
+  --no-default      Do not set Tern's default agent command (agent_command) for Ctrl+Shift+A / ⇧⌘A
+  --skip-check      Skip \`hermes acp --check\` and bridge preflight checks
   --skip-link       Do not run \`tern plugin link\`
   -h, --help        Show this help`)
   process.exit(0)
@@ -78,6 +84,20 @@ if (!has('--skip-check')) {
   }
 }
 
+const bridgePath = join(root, 'tern-plugin', 'acp_bridge.py')
+let launch = resolveHermesAcpLaunch(hermesBin, bridgePath)
+if (launch.bridge && !has('--skip-check')) {
+  const bridgeCheck = checkHermesBridge(launch)
+  if (!bridgeCheck.ok) {
+    console.warn('[hermes] ACP bridge preflight failed; falling back to plain `hermes acp`:')
+    console.warn(bridgeCheck.output || '(no output)')
+    launch = { command: hermesBin, args: ['acp'], bridge: false }
+  }
+}
+if (!launch.bridge) {
+  console.warn('[hermes] ACP bridge runtime unavailable; registered plain `hermes acp` (cross-surface session list and skill slash dispatch need the bridge).')
+}
+
 const configDir = ternConfigDir({ ternBin })
 fs.mkdirSync(configDir, { recursive: true })
 const settingsPath = join(configDir, 'settings.json')
@@ -101,18 +121,34 @@ if (!state || typeof state !== 'object') {
 }
 if (state.previousCustomAgent === undefined) state.previousCustomAgent = existing
 if (!Array.isArray(state.shellFiles)) state.shellFiles = []
+if (typeof state.previousHadAgentCommand !== 'boolean') {
+  state.previousHadAgentCommand = Object.prototype.hasOwnProperty.call(settings, 'agent_command')
+  state.previousAgentCommand = settings.agent_command ?? null
+}
 
-writeSettings(settingsPath, registerAgent(settings, hermesBin), { backup: true })
+let nextSettings = registerAgent(settings, { command: launch.command, args: launch.args, env: launch.env })
+const agentCommand = defaultAgentCommand()
+if (!has('--no-default')) {
+  nextSettings = registerDefaultAgent(nextSettings, agentCommand)
+  state.appliedAgentCommand = agentCommand
+}
+
+writeSettings(settingsPath, nextSettings, { backup: true })
 run(ternBin, ['ctl', 'plugins', 'run', 'reload_config'], { quiet: true, timeout: 8000 })
 fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + '\n', 'utf8')
-console.log(`[tern] Registered custom agent "hermes" -> ${hermesBin} acp`)
-console.log(`[tern] Settings: ${settingsPath} (backup: ${settingsPath}${BACKUP_SUFFIX})`)
+console.log(`[tern] Registered custom agent "hermes" (${launch.bridge ? 'Tern ACP bridge' : 'plain hermes acp'}) in ${settingsPath}`)
+console.log(`[tern] Backup: ${settingsPath}${BACKUP_SUFFIX}`)
+if (!has('--no-default')) {
+  console.log(`[tern] Default agent command: ${agentCommand} (Ctrl+Shift+A / ⇧⌘A opens Hermes ACP chat)`)
+}
 
 if (!has('--skip-link')) {
   const link = run(ternBin, ['plugin', 'link', join(root, 'tern-plugin')], { quiet: true })
   const text = `${link.stdout}${link.stderr}`.trim()
-  if (link.ok) console.log(`[tern] Companion plugin linked: ${text.split('\n').pop() || 'ok'}`)
-  else console.warn(`[tern] Could not link companion plugin: ${text || 'unknown error'}`)
+  if (link.ok) {
+    console.log(`[tern] Companion plugin linked: ${text.split('\n').pop() || 'ok'}`)
+    run(ternBin, ['plugin', 'reload', 'hermes'], { quiet: true, timeout: 15_000 })
+  } else console.warn(`[tern] Could not link companion plugin: ${text || 'unknown error'}`)
 }
 
 if (has('--shell-hook')) {
@@ -129,10 +165,15 @@ if (has('--shell-hook')) {
 }
 
 console.log(`
-Done. Open Tern:
-  - Run \`tern acp hermes\` in a Tern pane
-  - Or use the command palette: "New Hermes Chat", "Ask Hermes…", "Continue Last Hermes Chat", "Resume Hermes Session…"
-  - Or inside Tern shell: tern acp hermes [--prompt "…"] [--continue] [--sessions]
-  - Classic TUI: tern plain hermes chat
+Done. In a Tern pane on this machine:
+  - \`tern acp hermes\` (also \`--prompt "…"\`, \`--continue\`, \`--sessions\`)
+  - Ctrl+Shift+A / ⇧⌘A (New agent block) opens Hermes when agent_command is set in this window's settings
+  - Palette commands "New Hermes Chat" (default chord ctrl+alt+h), "Ask Hermes…", "Continue Last Hermes Chat", "Resume Hermes Session…"
+    load in windows on THIS machine. If you connect from another computer (remote host),
+    run on the window machine: tern plugin install <path-to-this-repo>/hermes/tern-plugin
+    or add to the window machine's settings.json: "agent_command": "tern acp hermes"
+  - Slash tips: /sessions opens Tern's native picker (click "All folders" for sessions in other
+    directories); /model, /new, /help, /quit are Tern native; Hermes skills (e.g. /sc-search) run directly.
+
 Uninstall: node scripts/uninstall.mjs
 `)

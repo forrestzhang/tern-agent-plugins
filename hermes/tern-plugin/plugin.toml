@@ -1,6 +1,6 @@
 schema = 1
 id = "hermes"
 name = "Hermes"
-version = "0.2.0"
+version = "0.3.0"
 description = "Native Hermes Agent chats, prompt routing and session resume for Tern."
 window = "window.luau"

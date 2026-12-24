@@ -1,6 +1,25 @@
 # hermes-tern 开发计划（v0.2 原生 ACP 集成）
 
-> **状态（2026-12-23）：v0.2.0 已完成并通过全部验证。**
+> **状态（2026-12-24）：v0.3.0 已发布并通过全部验证（详见 `README.zh-CN.md`）。**
+
+## v0.3.0 增量修复（针对快捷键无法启动、斜杠命令不可用）
+
+实测 Tern 1.0.2 + Hermes 1.0.8（含 macOS 客户端远程连接 Linux 主机）发现 v0.2 三个根因，本版本修复：
+
+1. **快捷键入口**：
+   - Tern `New agent block`（`Ctrl+Shift+A` / `⇧⌘A`）执行窗口的 `agent_command`（默认 `omp`），Settings › Agents › Default 下拉框只列内置 agent 与 `Custom command…`，不列自定义 id。安装器默认写 `agent_command = "tern acp hermes"`（`--no-default` 可关），卸载在未被别人改动时恢复原值。
+   - `window.luau` 运行在**窗口机器**、按本机插件目录加载；只链接在远程主机上不会让远程客户端出现 `plugin.hermes.*` 命令或键位。`New Hermes Chat` 现带默认键位 `ctrl+alt+h`，`window.luau` 按 `session.host` 是否为本地主机区分：本地会话传 `env TERN_CONFIG_DIR=<窗口配置目录>`，远程会话在远程主机执行裸 `tern acp hermes`（不用客户端 `HOME` / `TERN_EXE`）。
+2. **会话列表为空**（`/sessions`、`--sessions`、`--continue` 失效）：上游 `acp_adapter/catalog.py` 的 `session/list` 只查 `source='acp'` 行。新增随附 `tern-plugin/acp_bridge.py`（在 Hermes 自带 Python 运行时中继承 `GatewayACPAgent`），用只读 `SessionQuery` 汇总交互来源（tui/local/cli/acp/desktop/gui）、去重逻辑会话、支持 `cwd` 过滤与游标分页；`session/load` 沿用上游历史回放。`--from-github` 模式从已安装插件目录定位 `acp_bridge.py`。
+3. **斜杠命令失效**：
+   - Tern 客户端本地接管 13 个斜杠命令（`model`、`sessions`、`new`、`help`、`quit` 等）；`/session` 模糊匹配 `/sessions` 时第一次 Enter 只补全草稿，且 `/session` 在 Hermes 已废弃（`session`/`sessions` → `resume`），`/resume` 又被共享网关 `slash.exec` 拒绝。
+   - Hermes `GatewayACPAgent._slash_command` 只认注册表内置命令，技能 `/slug` 会被当普通文本发给模型。桥接器覆写 `_run_slash`：内置命令交 `super()`；废弃名本地回提示；其余经网关 `command.dispatch` 分发技能/插件/quick/bundle（`skill`/`send` 展开后作为本轮 prompt 提交，`exec` 输出直接回显）；未知 `/词` 仍透传给模型。`_after_attach` 追加网关技能目录到 `available_commands_update`（剔除 Tern 内置名）。
+   - 启动入口通过 `hermes --print-runtime-command` 取得官方运行时，bootstrap 之后才切 `HERMES_HOME` 到 profile 目录（避免 bootstrap 把 profile 目录当新 data root 重新装依赖），并在 `CustomAgent.env` 固定根 `HERMES_HOME`。
+
+验证：15 项安装器单测、根 `remote-install` / `check.mjs` / 版本检查、43 项 `window.luau` 单测、`tern plugin test`、`node hermes/scripts/test.mjs` 全通过；另实测了 `/sessions` + `All folders` 列出真实历史会话、桥接 `session/load` 回放、`/version`、`17*23=391` 模型回合、`block agent` 打开原生 Hermes 聊天，以及技能 `command.dispatch` 展开与 `cwd` 过滤/去重（零模型额外开销）。
+
+---
+
+> 以下为 v0.2.0 历史计划与验证记录（部分非目标与已知限制已被上面 v0.3.0 更新取代）。
 
 ## 背景与方向修正
 

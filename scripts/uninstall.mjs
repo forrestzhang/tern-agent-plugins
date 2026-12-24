@@ -61,6 +61,10 @@ if (fs.existsSync(settingsPath)) {
   const rest = (Array.isArray(settings.agents?.custom) ? settings.agents.custom : []).filter((a) => !(a && a.id === target));
   if (state.previousCustomAgent) rest.push(state.previousCustomAgent);
   settings.agents = { ...(settings.agents || {}), custom: rest };
+  if (target === 'hermes' && state.appliedAgentCommand && settings.agent_command === state.appliedAgentCommand) {
+    if (state.previousHadAgentCommand && state.previousAgentCommand !== undefined) settings.agent_command = state.previousAgentCommand;
+    else delete settings.agent_command;
+  }
   fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + '\n');
   spawnSync(ternBin, ['ctl', 'plugins', 'run', 'reload_config'], { stdio: 'ignore', timeout: 8000 });
   console.log(`[tern] Removed custom agent "${target}" from ${settingsPath}`);

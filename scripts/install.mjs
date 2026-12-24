@@ -34,6 +34,7 @@ Modes:
 Shared options:
   --shell-hook                Wrap bare \`<agent>\` inside Tern shells to open native chat
   --scope <user|project>      CodeBuddy plugin install scope (default: user)
+  --no-default                (hermes) Do not set agent_command for New agent block shortcuts
   --skip-codebuddy            (local mode; remote skips CLI install but still needs
                               a cached adapter) Skip CodeBuddy plugin install
   --skip-build                (local codebuddy) Do not rebuild dist/
@@ -223,12 +224,75 @@ const stateSpec = target === 'codebuddy'
   : { file: 'hermes-tern-install.json', bak: '.hermes-tern.bak' };
 
 const configDir = ternConfigDir(ternBin);
+
+// Mirrors hermes/scripts/lib.mjs buildBridgeCommand for self-contained --from-github installs.
+const BRIDGE_PROFILE_POSTLUDE = [
+  "from pathlib import Path as _P",
+  "_argv = sys.argv[1:]",
+  "_pi = next((_i for _i, _a in enumerate(_argv) if _a in ('-p', '--profile') or _a.startswith('--profile=')), -1)",
+  "_p = (None if _pi < 0 else (_argv[_pi + 1] if _argv[_pi] in ('-p', '--profile') and _pi + 1 < len(_argv) else _argv[_pi].split('=', 1)[1]))",
+  "_env_home = os.environ.get('HERMES_HOME', '').strip()",
+  "_root = (_P(_env_home).parent.parent if _P(_env_home).parent.name == 'profiles' else _P(_env_home)) if _env_home else (_P.home() / '.hermes')",
+  "_ap = _root / 'active_profile'",
+  "_sticky = (_ap.read_bytes().decode('utf-8-sig', 'ignore').strip() if _ap.is_file() else '')",
+  "_prof = _p if _p is not None else _sticky",
+  "_prof_dir = (_root / 'profiles' / _prof) if _prof and _prof != 'default' else _root",
+  "os.environ['HERMES_HOME'] = str(_prof_dir) if _prof_dir.is_dir() else str(_root)"
+].join('\n');
+
+function findInstalledHermesBridge(cfgDir) {
+  const pluginsDir = path.join(cfgDir, 'plugins');
+  const candidates = [path.join(pluginsDir, 'hermes', 'acp_bridge.py')];
+  try {
+    for (const name of fs.readdirSync(pluginsDir)) {
+      candidates.push(path.join(pluginsDir, name, 'acp_bridge.py'));
+    }
+  } catch { /* none */ }
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
+function resolveHermesLaunch(hBin, cfgDir, skipChecks) {
+  const fallback = { command: hBin, args: ['acp'], bridge: false };
+  const bridgePath = findInstalledHermesBridge(cfgDir);
+  if (!bridgePath) return fallback;
+  const rt = spawnSync(hBin, ['--print-runtime-command', '--module', 'acp_adapter.entry'], { encoding: 'utf8', timeout: 30000 });
+  if (rt.status !== 0) return fallback;
+  let parsed;
+  try { parsed = JSON.parse(String(rt.stdout || '').trim()); } catch { return fallback; }
+  if (!Array.isArray(parsed)) return fallback;
+  const cIdx = parsed.indexOf('-c');
+  if (cIdx < 1 || typeof parsed[cIdx + 1] !== 'string') return fallback;
+  let code = parsed[cIdx + 1];
+  const modCall = /runpy\.run_module\([^()]*\)/;
+  if (!modCall.test(code) || !/\bimport hermes_bootstrap\b/.test(code)) return fallback;
+  code = code.replace(modCall, `${BRIDGE_PROFILE_POSTLUDE}\nrunpy.run_path(${JSON.stringify(bridgePath)}, run_name='__main__')`);
+  const flags = parsed.slice(1, cIdx).filter((f) => f !== '-B');
+  const rawHome = String(process.env.HERMES_HOME || '').trim();
+  const homeBase = process.env.HOME || HOME;
+  const expHome = rawHome.startsWith('~/') ? path.join(homeBase, rawHome.slice(2)) : rawHome;
+  let rootHome = expHome ? path.resolve(expHome) : path.join(homeBase, '.hermes');
+  if (path.basename(path.dirname(rootHome)) === 'profiles') rootHome = path.dirname(path.dirname(rootHome));
+  const launch = { command: parsed[0], args: [...flags, '-B', '-c', code], env: { HERMES_HOME: rootHome }, bridge: true };
+  if (!skipChecks) {
+    const chk = spawnSync(launch.command, [...launch.args, '--check'], { encoding: 'utf8', timeout: 30000 });
+    if (chk.status !== 0) {
+      console.warn(`[hermes] ACP bridge preflight failed; falling back to plain hermes acp: ${String(chk.stderr || chk.stdout || '').trim()}`);
+      return fallback;
+    }
+  }
+  return launch;
+}
+
+function shqLocal(s) {
+  return "'" + String(s).replace(/'/g, "'\\''") + "'";
+}
 fs.mkdirSync(configDir, { recursive: true });
 const settingsPath = path.join(configDir, 'settings.json');
 const statePath = path.join(configDir, stateSpec.file);
 
 const skipCodebuddy = has('--skip-codebuddy');
 let entry;
+let hermesAgentCmd = null;
 if (target === 'hermes') {
   const hermesBin = resolveHermesBin(valueOf('--hermes', null));
   if (!skipPluginInstall && !has('--skip-check')) {
@@ -237,7 +301,16 @@ if (target === 'hermes') {
   if (!skipPluginInstall) {
     run(ternBin, ['plugin', 'install', `github.com/${remoteRepo}/hermes/tern-plugin`, '--force']);
   }
-  entry = { id: 'hermes', name: 'Hermes', command: hermesBin, args: ['acp'] };
+  const launch = resolveHermesLaunch(hermesBin, configDir, has('--skip-check'));
+  if (!launch.bridge) {
+    console.warn('[hermes] ACP bridge runtime unavailable; registered plain hermes acp.');
+  }
+  entry = { id: 'hermes', name: 'Hermes', command: launch.command, args: launch.args };
+  if (launch.env) entry.env = { ...launch.env };
+  if (!has('--no-default')) {
+    const cfgEnv = process.env.TERN_CONFIG_DIR && String(process.env.TERN_CONFIG_DIR).trim();
+    hermesAgentCmd = cfgEnv ? `TERN_CONFIG_DIR=${shqLocal(cfgEnv)} tern acp hermes` : 'tern acp hermes';
+  }
 } else {
   const cb = resolveCodebuddyBin();
   if (!skipPluginInstall) {
@@ -280,12 +353,25 @@ let prior = { previousCustomAgent: existing, shellFiles: [] };
 try {
   const prev = JSON.parse(fs.readFileSync(statePath, 'utf8'));
   if (prev && Object.prototype.hasOwnProperty.call(prev, 'previousCustomAgent')) prior.previousCustomAgent = prev.previousCustomAgent;
+  if (prev && typeof prev.previousHadAgentCommand === 'boolean') {
+    prior.previousHadAgentCommand = prev.previousHadAgentCommand;
+    prior.previousAgentCommand = prev.previousAgentCommand ?? null;
+    prior.appliedAgentCommand = prev.appliedAgentCommand ?? null;
+  }
 } catch { /* first install */ }
+if (target === 'hermes') {
+  if (typeof prior.previousHadAgentCommand !== 'boolean') {
+    prior.previousHadAgentCommand = Object.prototype.hasOwnProperty.call(settings, 'agent_command');
+    prior.previousAgentCommand = settings.agent_command ?? null;
+  }
+  if (hermesAgentCmd) prior.appliedAgentCommand = hermesAgentCmd;
+}
 
 if (fs.existsSync(settingsPath)) fs.copyFileSync(settingsPath, settingsPath + stateSpec.bak);
 const nextCustom = custom.filter((a) => !(a && a.id === entry.id));
 nextCustom.push(entry);
 settings.agents = { ...(settings.agents || {}), custom: nextCustom };
+if (hermesAgentCmd) settings.agent_command = hermesAgentCmd;
 fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + '\n');
 fs.writeFileSync(statePath, JSON.stringify(prior, null, 2) + '\n');
 // Reload running Tern settings so its in-memory model includes agents.custom (prevents Settings UI saves from clobbering it).
@@ -296,6 +382,10 @@ if (shellHook) applyShellHook();
 
 console.log(`
 Ready! Open Tern and try:
-  - Command palette: New ${entry.name} Chat
-  - Or in a Tern shell: tern acp ${target}
+  - In a Tern shell on this machine: tern acp ${target}
+${target === 'hermes' ? `  - New agent block (Ctrl+Shift+A / ⇧⌘A) uses \`tern acp hermes\` when set in the window's agent_command
+  - For a remote window (e.g. Tern on Mac attached to this Linux host), the window half loads from the
+    window machine's plugins folder. On that machine run:
+    tern plugin install github.com/${remoteRepo}/hermes/tern-plugin
+    and/or set agent_command on that machine to "tern acp hermes".` : `  - Command palette: New ${entry.name} Chat`}
 `);

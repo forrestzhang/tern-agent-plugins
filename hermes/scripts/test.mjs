@@ -115,15 +115,18 @@ function startHeadlessTern(ternBin, tmp, name, shotsDir) {
   return { socket, output, ctl, typeLine, key, treeRaw, idle, shot, stop, waitReady: () => waitFor(() => existsSync(socket), 'tern serve socket') }
 }
 
-async function nativeChatFlow(ternBin, tmp, name) {
+function shellQuote(s) {
+  return `'${String(s).replace(/'/g, `'\\''`)}'`
+}
+
+async function nativeChatFlow(ternBin, tmp, name, configDir) {
   const shotsDir = join(tmp, `${name}-shots`)
   mkdirSync(shotsDir, { recursive: true })
   const tern = startHeadlessTern(ternBin, tmp, name, shotsDir)
   try {
     await tern.waitReady()
     step(`${name}: open native Hermes ACP chat`)
-    const home = process.env.HOME ?? ''
-    tern.typeLine(`HOME='${home}' tern acp hermes`)
+    tern.typeLine(`env TERN_CONFIG_DIR=${shellQuote(configDir)} tern acp hermes`)
     tern.key('Enter')
     await waitFor(
       () => {
@@ -159,15 +162,14 @@ async function nativeChatFlow(ternBin, tmp, name) {
   }
 }
 
-async function continueHistoryFlow(ternBin, tmp, name) {
+async function continueHistoryFlow(ternBin, tmp, name, configDir) {
   const shotsDir = join(tmp, `${name}-shots`)
   mkdirSync(shotsDir, { recursive: true })
   const tern = startHeadlessTern(ternBin, tmp, name, shotsDir)
   try {
     await tern.waitReady()
     step(`${name}: continue latest session natively`)
-    const home = process.env.HOME ?? ''
-    tern.typeLine(`HOME='${home}' tern acp hermes --continue`)
+    tern.typeLine(`env TERN_CONFIG_DIR=${shellQuote(configDir)} tern acp hermes --continue`)
     tern.key('Enter')
     await waitFor(
       () => {
@@ -211,8 +213,8 @@ async function main() {
 
   const tmp = mkdtempSync(join(tmpdir(), 'hermes-tern-e2e-'))
   try {
-    const first = await nativeChatFlow(ternBin, tmp, 'hermes')
-    const continued = await continueHistoryFlow(ternBin, tmp, 'hermes-continue')
+    const first = await nativeChatFlow(ternBin, tmp, 'hermes', configDir)
+    const continued = await continueHistoryFlow(ternBin, tmp, 'hermes-continue', configDir)
     if (first.welcomeShot && existsSync(first.welcomeShot)) {
       copyFileSync(first.welcomeShot, join(docsImages, 'native-welcome.png'))
     }

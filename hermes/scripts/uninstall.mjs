@@ -10,6 +10,7 @@ import {
   STATE_FILE,
   loadSettings,
   removeAgent,
+  removeDefaultAgent,
   resolveShellFiles,
   resolveTernBin,
   ternConfigDir,
@@ -33,9 +34,13 @@ if (fs.existsSync(statePath)) {
 
 if (fs.existsSync(settingsPath)) {
   const settings = loadSettings(settingsPath)
-  writeSettings(settingsPath, removeAgent(settings, state.previousCustomAgent), { backup: false })
+  const next = removeDefaultAgent(removeAgent(settings, state.previousCustomAgent), state)
+  writeSettings(settingsPath, next, { backup: false })
   if (ternBin) spawnSync(ternBin, ['ctl', 'plugins', 'run', 'reload_config'], { encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'pipe'] })
   console.log(`[tern] Removed custom agent "hermes" from ${settingsPath}`)
+  if (next.agent_command !== settings.agent_command) {
+    console.log('[tern] Restored previous agent_command')
+  }
 }
 
 if (ternBin) {

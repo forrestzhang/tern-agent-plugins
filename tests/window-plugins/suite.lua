@@ -26,6 +26,12 @@ local function load_commands(src, env_vars)
 		getenv = function(name)
 			return (env_vars or {})[name]
 		end,
+		fs = {
+			exists = function(p)
+				local want = (env_vars or {}).__settings_in
+				return type(want) == "string" and p == (want .. "/settings.json")
+			end,
+		},
 		command = function(def)
 			check(type(def.id) == "string" and type(def.run) == "function", "command needs string id and run fn")
 			cmds[def.id] = def
@@ -94,6 +100,19 @@ local function make_cx(opts)
 			}
 		end,
 	}
+	if opts.session_host ~= nil or opts.local_host_id ~= nil then
+		local local_id = opts.local_host_id or 0
+		cx.hosts = {
+			list = function()
+				return { { id = local_id, kind = "local" }, { id = 99, kind = "remote" } }
+			end,
+		}
+		cx.sessions = {
+			current = function()
+				return { host = opts.session_host or local_id }
+			end,
+		}
+	end
 	self_cx = cx
 	return cx, calls
 end
@@ -253,6 +272,39 @@ for _, a in ipairs(AGENTS) do
 		eq(calls.toasts[1].level, "error", "toast level")
 	end)
 	end
+end
+
+if type(__SOURCES.hermes) == "string" then
+	register_case("hermes", __SOURCES.hermes, "remote chat runs plain host tern without client HOME or TERN_EXE", {
+		cmd = "chat",
+		cwd = "/work/proj",
+		session_host = 99,
+		local_host_id = 0,
+		env = { TERN_EXE = "/Applications/Tern.app/Contents/MacOS/tern", HOME = "/Users/mac-client" },
+	}, function(_, calls, cmds)
+		eq(calls.new_tab[1].command, "tern acp hermes", "remote chat command")
+		check(type(cmds.chat.keys) == "table" and #cmds.chat.keys >= 1, "chat should have a default key chord")
+	end)
+
+	register_case("hermes", __SOURCES.hermes, "remote tui runs plain host tern without client HOME or TERN_EXE", {
+		cmd = "tui",
+		cwd = "/work",
+		session_host = 99,
+		local_host_id = 0,
+		env = { TERN_EXE = "/Applications/Tern.app/Contents/MacOS/tern", HOME = "/Users/mac-client" },
+	}, function(_, calls)
+		eq(calls.new_tab[1].command, "tern plain hermes chat", "remote tui command")
+	end)
+
+	register_case("hermes", __SOURCES.hermes, "local chat points TERN_CONFIG_DIR at window config and uses host tern on PATH", {
+		cmd = "chat",
+		cwd = "/work/proj",
+		session_host = 0,
+		local_host_id = 0,
+		env = { TERN_EXE = "/Applications/Tern.app/Contents/MacOS/tern", HOME = "/Users/me", __settings_in = "/Users/me/Library/Application Support/Tern" },
+	}, function(_, calls)
+		eq(calls.new_tab[1].command, "env TERN_CONFIG_DIR='/Users/me/Library/Application Support/Tern' tern acp hermes", "local chat command")
+	end)
 end
 
 table.insert(lines, string.format("SUMMARY %d passed, %d failed", passed, failed))
