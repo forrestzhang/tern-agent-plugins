@@ -21624,7 +21624,7 @@ import { existsSync as existsSync2, readFileSync, realpathSync as realpathSync2 
 import { dirname as dirname2, resolve as resolve2 } from "node:path";
 
 // package.json
-var version2 = "0.1.6";
+var version2 = "0.1.8";
 
 // src/cli-locator.ts
 import { accessSync, constants, existsSync, readdirSync, realpathSync, statSync } from "node:fs";
