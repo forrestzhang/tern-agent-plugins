@@ -1,6 +1,6 @@
 {
   "name": "hermes-tern",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "description": "Native Hermes Agent integration for Tern: ACP chat agent registration, palette commands, installer and tests.",
